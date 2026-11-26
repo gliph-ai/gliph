@@ -276,7 +276,8 @@ func main() {
 	if st != nil && st.CountUsers() == 0 {
 		log.Printf("no accounts yet — the first account created becomes admin")
 	}
-	waitAndClose(listen(shard, lo))
+	waitAndClose(listen(errorReporting(shard), lo))
+	flushErrors()
 }
 
 func waitAndClose(servers []*http.Server) {

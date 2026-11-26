@@ -55,6 +55,11 @@ func (s *Server) audit(actor *User, action, target, detail string) {
 }
 
 func (s *Server) adminRoutes(mux *http.ServeMux, admin adminWrap) {
+	// One deliberate panic, to see a report arrive on the errors page (errors.go).
+	mux.HandleFunc("POST /api/admin/errors/test", admin(func(w http.ResponseWriter, r *http.Request, actor *User) {
+		panic("test error from " + actor.Nick)
+	}))
+
 	// ---- users ----
 
 	mux.HandleFunc("GET /api/admin/users", admin(func(w http.ResponseWriter, r *http.Request, _ *User) {

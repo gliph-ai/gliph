@@ -326,6 +326,8 @@ func (s *Server) RoutesWith(webDir, uploadDir, downloadDir string) http.Handler 
 		writeJSON(w, 200, releases)
 	})
 
+	mux.HandleFunc("GET /api/errors/dsn", errorsDSN) // errors.go
+
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "server": s.Name})
 	})

@@ -18,11 +18,13 @@ import { openServerMenu } from "./servers";
 import { codepadOpen, colorize, openCodepad } from "./codepad";
 import { activeCustom, applyCustom } from "./themes";
 import { openMenu } from "./menu";
+import { initErrors } from "./errors";
 
 const app = document.getElementById("app")!;
 // The client core is wasm, so it has to be fetched and instantiated before
 // anything can render. Top-level await: the bundle targets es2022 and this is
 // the one thing the whole page depends on.
+await initErrors(); // before the core loads, so a failed load is reported
 const client = await Client.load();
 
 /** An invite link is /?invite=<token> — the admin console hands one out and the

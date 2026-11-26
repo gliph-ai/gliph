@@ -18,6 +18,7 @@
     "vite": "^6.0.5"
   },
   "dependencies": {
+    "@sentry/browser": "11.19.0",
     "@tauri-apps/api": "^2.11.1",
     "@tauri-apps/plugin-notification": "2.3.3",
     "@tauri-apps/plugin-opener": "^2.5.4",
