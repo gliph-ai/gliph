@@ -5,8 +5,8 @@
 // user is on: a crash in this client is a bug for the people who ship it. An
 // unpinned build (a self-hoster's own) finds no DSN and reports nothing.
 //
-// Nothing that can hold a secret leaves the device: console breadcrumbs can
-// hold decrypted text, and a query string can hold an invite code.
+// Nothing that can hold a secret leaves the device: console and click breadcrumbs
+// can hold decrypted or personal text, and a query string can hold an invite code.
 import { clientVersion, pinnedServer } from "./client";
 
 // ponytail: any, so one helper serves the SDK's several URL field types.
@@ -14,15 +14,24 @@ const noQuery = (u: any) => (typeof u === "string" ? u.split("?")[0] : u);
 
 // Awaited before the client boots, so a failed core load is reported, but it
 // never holds boot up for more than two seconds.
+let ready: Promise<void> | undefined;
+let sdk: typeof import("@sentry/browser") | undefined;
 export const initErrors = (): Promise<void> =>
-  Promise.race([start(), new Promise<void>((r) => setTimeout(r, 2000))]);
+  Promise.race([(ready ??= start()), new Promise<void>((r) => setTimeout(r, 2000))]);
+
+/** Report an error that may have happened before the SDK finished starting.
+ *  Best effort: the caller waits ten seconds at most. */
+export async function reportError(e: unknown): Promise<void> {
+  void ready?.then(() => sdk?.captureException(e));
+  await Promise.race([ready, new Promise<void>((r) => setTimeout(r, 10_000))]);
+}
 
 async function start(): Promise<void> {
   try {
     const res = await fetch(pinnedServer + "/api/errors/dsn");
     const { dsn, environment } = (await res.json()) as { dsn?: string; environment?: string };
     if (!dsn) return;
-    const Sentry = await import("@sentry/browser");
+    const Sentry = (sdk = await import("@sentry/browser"));
     Sentry.init({
       dsn,
       release: "gliph@" + clientVersion,
@@ -33,7 +42,8 @@ async function start(): Promise<void> {
       traceLifecycle: "static",
       dataCollection: { urlQueryParams: false },
       beforeBreadcrumb: (b) => {
-        if (b.category === "console") return null;
+        // ui.* carries element attributes, and a title can hold a member's away message.
+        if (b.category === "console" || b.category?.startsWith("ui.")) return null;
         if (b.data) for (const k of ["url", "from", "to"]) b.data[k] = noQuery(b.data[k]);
         return b;
       },

@@ -18,14 +18,15 @@ import { openServerMenu } from "./servers";
 import { codepadOpen, colorize, openCodepad } from "./codepad";
 import { activeCustom, applyCustom } from "./themes";
 import { openMenu } from "./menu";
-import { initErrors } from "./errors";
+import { initErrors, reportError } from "./errors";
 
 const app = document.getElementById("app")!;
 // The client core is wasm, so it has to be fetched and instantiated before
 // anything can render. Top-level await: the bundle targets es2022 and this is
 // the one thing the whole page depends on.
 await initErrors(); // before the core loads, so a failed load is reported
-const client = await Client.load();
+// A failed core load is reported even when the SDK lost the two-second race.
+const client = await Client.load().catch(async (e) => { await reportError(e); throw e; });
 
 /** An invite link is /?invite=<token> — the admin console hands one out and the
  *  form opens on the redeem side with the code already in it. */
