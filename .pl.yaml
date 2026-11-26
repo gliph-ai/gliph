@@ -55,6 +55,8 @@ roles:
       - { name: AWS_REGION, as: env }
       - { name: AWS_ACCESS_KEY_ID, as: env }
       - { name: AWS_SECRET_ACCESS_KEY, as: env }
+      # Pushleft's Errors page (server/errors.go); the web client gets it from /api/errors/dsn.
+      - { name: SENTRY_DSN, as: env }
     databases: [gliph]
     tmpfs: [{ path: /tmp, size: 64MiB }]
     resources: { cpu: 0.5, memory: 1GiB }

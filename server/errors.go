@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -33,6 +34,12 @@ func errorReporting(h http.Handler) http.Handler {
 		Environment:      env,
 		EnableTracing:    true,
 		TracesSampleRate: 0.1,
+		BeforeSend: func(e *sentry.Event, _ *sentry.EventHint) *sentry.Event {
+			return scrubEvent(e)
+		},
+		BeforeSendTransaction: func(e *sentry.Event, _ *sentry.EventHint) *sentry.Event {
+			return scrubEvent(e)
+		},
 	}); err != nil {
 		log.Printf("sentry: %v", err)
 		return h
@@ -48,6 +55,35 @@ func errorReporting(h http.Handler) http.Handler {
 		}
 		wrapped.ServeHTTP(w, r)
 	})
+}
+
+// scrubEvent keeps tokens out of reports: invite codes ride in query strings,
+// and invite, hook and file tokens in paths. Query, cookies and headers are
+// dropped; every long path segment becomes ":id".
+func scrubEvent(e *sentry.Event) *sentry.Event {
+	if e.Request != nil {
+		e.Request.QueryString, e.Request.Cookies, e.Request.Headers, e.Request.Data = "", "", nil, ""
+		if u, err := url.Parse(e.Request.URL); err == nil {
+			e.Request.URL = u.Scheme + "://" + u.Host + scrubPath(u.Path)
+		}
+	}
+	e.Transaction = scrubPath(e.Transaction)
+	for _, sp := range e.Spans {
+		sp.Name, sp.Description = scrubPath(sp.Name), scrubPath(sp.Description)
+	}
+	return e
+}
+
+// ponytail: length, not a route table; 16+ characters covers every token and id
+// gliph hands out. A route with a short secret segment would need a pattern here.
+func scrubPath(p string) string {
+	segs := strings.Split(p, "/")
+	for i, s := range segs {
+		if len(s) >= 16 {
+			segs[i] = ":id"
+		}
+	}
+	return strings.Join(segs, "/")
 }
 
 // flushErrors gives queued events a moment to leave before the process exits.
