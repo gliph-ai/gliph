@@ -1,8 +1,10 @@
 # Deploying gliph
 
 Production is **https://gliph.sh**: the `gliph` project on Pushleft (org
-`empire`, environment `production`), described by `.pl.yaml`. It moved there
-from the RKE2 node in November 2026; `deploy/prod` (OpenTofu) is what ran it
+`gliph`, environment `production`), described by `.pl.yaml`. It moved there
+from the RKE2 node in November 2026, and from org `empire` to its own org
+`gliph` on 2026-11-27 (the stopped `empire` copy is a fallback until
+2026-12-11; never deploy to it); `deploy/prod` (OpenTofu) is what ran it
 before and is no longer applied.
 
 ## What runs
@@ -34,7 +36,7 @@ The web role runs with `-plaintext`: Pushleft's edge terminates TLS and
 forwards plain HTTP, and without the flag the server refuses to listen
 (`docs/selfhost.md`).
 
-Shell access: `pl --org empire exec web --production -- sh`.
+Shell access: `pl --org gliph exec web --production -- sh`.
 
 ## DNS
 
@@ -43,8 +45,10 @@ domain, so records can be changed over the API — no dashboard trip needed).
 
 | name | type | value |
 |------|------|-------|
-| `gliph.sh` | A | 148.251.246.134 (Pushleft, pl-app-2) |
-| `www.gliph.sh` | A | 148.251.246.134 |
+| `gliph.sh` | ALIAS | `gliph--64a9c3f0.apps.pushleft.dev` |
+| `www.gliph.sh` | CNAME | `gliph--64a9c3f0.apps.pushleft.dev` |
+| `_pushleft-challenge…` | TXT | Pushleft's domain checks for the two above |
+| `turn.gliph.sh` | A | 148.251.246.134 (pl-app-2, the TURN role's public ports) |
 | `<token>._domainkey.gliph.sh` | CNAME | `<token>.dkim.amazonses.com` (three of them, see below) |
 
 The parking records (apex `ALIAS` and `*.gliph.sh CNAME` → `pixie.porkbun.com`)
@@ -117,7 +121,7 @@ also provisions an account outright (nick, email, password, role) for the case
 where you already know who is joining, and resets a password — a reset signs
 that account out of every device, which is the point of one. The offline
 equivalent, for when nobody can reach the console, is still
-`pl --org empire exec web --production -- sh -c 'gliph -passwd nick:newpassword'`
+`pl --org gliph exec web --production -- sh -c 'gliph -passwd nick:newpassword'`
 (the role's `DATABASE_URL` is in that shell's environment).
 
 ## STUN/TURN (coturn)

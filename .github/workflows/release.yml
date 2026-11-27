@@ -8,7 +8,7 @@
 # which needs the whole history.
 #
 # Secrets (tools/release-secrets sets them all):
-#   PUSHLEFT_TOKEN                          empire member service token; the deploy job only
+#   PUSHLEFT_TOKEN                          gliph org admin service token (production deploys need admin); the deploy job only
 #   TAURI_SIGNING_PRIVATE_KEY[_PASSWORD]    ~/.gliph-updater-key; losing it strands every install
 #   APPLE_CERTIFICATE[_PASSWORD]            Developer ID .p12, base64
 #   APPLE_SIGNING_IDENTITY                  "Developer ID Application: … (KF53B4S5HD)"

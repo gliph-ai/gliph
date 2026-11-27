@@ -17,7 +17,7 @@
 # ~/Desktop/gliph-updater-key — macOS privacy protection makes the Desktop
 # unreadable to a launchd-run runner; see desktop/README.md, losing this key
 # strands every installed copy) and the App Store Connect key in
-# ~/.appstoreconnect. Publishing needs `pl` logged in to the empire org.
+# ~/.appstoreconnect. Publishing needs `pl` logged in to the gliph org.
 #
 # Linux cannot be cross-compiled by Tauri (webkit2gtk, linuxdeploy), so it is
 # built here too, inside desktop/linux-builder.Dockerfile as linux/amd64 under
@@ -122,22 +122,21 @@ ls -la "$OUT"
 # newest release, so a client that polls mid-upload still sees the previous
 # one, never a manifest pointing at a missing installer. An upload replaces
 # the object, so a failed run is safe to repeat.
-# Needs the admin role in the empire org. The service token
-# gliph-desktop-ci (id 01a1eafc-a44f-7245-82d8-04d1e64a9cb6, admin, expires
-# 2027-11-18; renew with `pl token rotate <id>`) lives in ~/.gliph-pl-token,
-# mode 0600, on this Mac only: an admin token covers the whole empire org, so
-# it never goes into a CI secret. CI's own PUSHLEFT_TOKEN is a member
-# (enough for pl up, not for a production bucket) and is replaced here.
+# Needs the admin role in the gliph org (gliph moved there from empire on
+# 2026-11-27). An admin service token of that org lives in ~/.gliph-org-pl-token
+# (a new name: ~/.gliph-pl-token held the empire one),
+# mode 0600, on this Mac only. It is the same admin token as CI's
+# PUSHLEFT_TOKEN (production deploys need admin).
 # Without the file, the stored pl login on this Mac is used.
 BUCKET="${GLIPH_BUCKET:-files}"
-PLTOKEN="${GLIPH_PL_TOKEN_FILE:-$HOME/.gliph-pl-token}"
+PLTOKEN="${GLIPH_PL_TOKEN_FILE:-$HOME/.gliph-org-pl-token}"
 # Exported inside a subshell, never passed as an argument: argv shows up in
 # any process listing on this machine, the environment does not.
 publish() {
   if [ -r "$PLTOKEN" ]; then
-    (export PUSHLEFT_TOKEN="$(cat "$PLTOKEN")"; pl "$@")
+    (export PUSHLEFT_TOKEN="$(cat "$PLTOKEN")"; pl "$@") # a token picks its own org; --org is refused with one
   else
-    (unset PUSHLEFT_TOKEN; pl --org empire "$@")
+    (unset PUSHLEFT_TOKEN; pl --org gliph "$@")
   fi
 }
 publish storage cp -r "$OUT" "$BUCKET:downloads/desktop/$V" --production --project gliph

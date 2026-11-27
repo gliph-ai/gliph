@@ -27,6 +27,6 @@ Text-first, E2E-encrypted, self-hostable team chat with mIRC's soul. Go server, 
 
 ## Prod
 
-- Live at **https://gliph.sh** on Pushleft (`.pl.yaml`, org `empire`). `docs/deploy.md` has the release loop, the DNS records and what is deliberately not deployed.
+- Live at **https://gliph.sh** on Pushleft (`.pl.yaml`, org `gliph`). `docs/deploy.md` has the release loop, the DNS records and what is deliberately not deployed.
 - State is Pushleft PostgreSQL plus the `files` bucket (uploads, voice notes, desktop releases); no volume. A self-host still runs on SQLite in `-data`. Keep one web instance: Append's seq and the live fan-out assume a single writer process.
 - A prod build pins its server (`GLIPH_SERVER=https://gliph.sh`) and hides the login screen's server field; **triple-tap the logo to reveal it**.
