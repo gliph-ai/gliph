@@ -47,6 +47,10 @@ type Server struct {
 	St  *Store
 	Reg *Registry
 
+	// bg counts work that outlives its request and still uses St (outgoing
+	// webhooks), so a test can let it finish before the store closes.
+	bg sync.WaitGroup
+
 	Blobs *BlobRegistry
 
 	mu      sync.RWMutex
@@ -289,7 +293,7 @@ func (s *Server) Post(ch *Channel, e *Event, nonce string) error {
 		s.SendToUser(uid, f)
 	}
 	s.fanoutToAgents(ch.ID, saved)
-	go s.fireWebhooks(ch, saved) // webhooks.go
+	s.bg.Go(func() { s.fireWebhooks(ch, saved) }) // webhooks.go
 	// And every member's phone gets a content-free wake, socket or no socket.
 	s.wakePhones(members, saved)
 	return nil

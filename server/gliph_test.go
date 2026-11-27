@@ -28,6 +28,9 @@ func testServer(t *testing.T) *Server {
 	}
 	t.Cleanup(func() { st.Close() })
 	s := NewServer(st, "test")
+	// Runs before st.Close (cleanups run last-in first-out): a webhook still
+	// reading the store would reopen SQLite's -shm file in a removed TempDir.
+	t.Cleanup(s.bg.Wait)
 	if _, err := st.CreateChannel("general", "hi", false); err != nil {
 		t.Fatal(err)
 	}
