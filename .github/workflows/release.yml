@@ -65,9 +65,20 @@ jobs:
       - run: cargo test --locked
         working-directory: core
 
+  # SQLite only: the nightly ci/tests.sh also runs it against PostgreSQL.
+  test-server:
+    name: test:server
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: { go-version-file: server/go.mod, cache-dependency-path: server/go.sum }
+      - run: go test ./...
+        working-directory: server
+
   deploy-production:
     name: deploy:production
-    needs: [build-production, test-rust]
+    needs: [build-production, test-rust, test-server]
     runs-on: ubuntu-latest
     concurrency: { group: pushleft-production }
     environment: { name: production, url: https://gliph.sh }
