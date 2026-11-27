@@ -1,14 +1,18 @@
-# Every push to main: deploy the server to Pushleft (project gliph, .pl.yaml,
-# https://gliph.sh), then build the desktop app for Mac, Windows and Linux,
-# sign it for the updater, notarize the Mac build, and publish the installers
-# where every running copy's ★ update button looks
-# (https://gliph.sh/downloads/desktop/latest.json).
+# Every push to main (the Pushleft CI standard, pushleft docs/ci-pipelines.md):
+#   build:production  pl up --production --hold: builds the server for https://gliph.sh next to the tests
+#   test:rust         the client core's tests (core/tests), the fast lane
+#   deploy:production pl release --production: makes that held build live once the tests pass
+#   web, desktop, publish  build the desktop app for Mac, Windows and Linux after the server is
+#                     live, sign it for the updater, notarize the Mac build, and publish the
+#                     installers where every running copy's update button looks
+#                     (https://gliph.sh/downloads/desktop/latest.json).
+# The Go server suite runs in the nightly Pushleft `tests` schedule (.pl.yaml, ci/tests.sh), not here.
 #
 # Version: bin/version (MAJOR.MINOR from tauri.conf.json, PATCH = commit count),
 # which needs the whole history.
 #
 # Secrets (tools/release-secrets sets them all):
-#   PUSHLEFT_TOKEN                          gliph org admin service token (production deploys need admin); the deploy job only
+#   PUSHLEFT_TOKEN                          gliph org admin service token, in the `production` environment (main only)
 #   TAURI_SIGNING_PRIVATE_KEY[_PASSWORD]    ~/.gliph-updater-key; losing it strands every install
 #   APPLE_CERTIFICATE[_PASSWORD]            Developer ID .p12, base64
 #   APPLE_SIGNING_IDENTITY                  "Developer ID Application: … (KF53B4S5HD)"
@@ -22,35 +26,56 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# One release at a time; a push that lands mid-release waits, then ships on top.
+# The newest push wins: its build:production cancels an older held build anyway.
+# The publish job uploads latest.json last, so a cancelled publish leaves the previous release offered.
 concurrency:
-  group: release
-  cancel-in-progress: false
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
 
 env:
   GLIPH_SERVER: https://gliph.sh
+  PL_GIT_BRANCH: ${{ github.ref_name }}
 
 jobs:
-  deploy:
+  build-production:
+    name: build:production
     runs-on: ubuntu-latest
-    environment: { name: prod, url: https://gliph.sh }
+    environment: production
     env:
-      PL_VERSION: 0.1.0-6e5dc8d
-      PL_SHA256: 5961f84d5bed6cacdbe4af41f36708a0ca0600e00ff4e0c6935c6ffadcfaa92a
       PUSHLEFT_TOKEN: ${{ secrets.PUSHLEFT_TOKEN }}
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
-      - run: |
-          sudo curl -fsSL -o /usr/local/bin/pl "https://releases.pushleft.dev/cli/$PL_VERSION/pl-linux-amd64"
-          echo "$PL_SHA256  /usr/local/bin/pl" | sha256sum -c -
-          sudo chmod +x /usr/local/bin/pl
+      - run: ci/install-pl.sh && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       # The build context has no .git, so the version is stamped into the
       # manifest's build args here; APK_UPGRADE_AT keeps Alpine packages current.
       - run: |
           sed -i "s/^    GLIPH_VERSION: .*/    GLIPH_VERSION: \"$(bin/version --long)\"/; s/^    APK_UPGRADE_AT: .*/    APK_UPGRADE_AT: \"$GITHUB_RUN_ID\"/" .pl.yaml
           grep -E 'GLIPH_VERSION|APK_UPGRADE_AT' .pl.yaml
-          pl up --production
+          pl up --production --hold
+
+  test-rust:
+    name: test:rust
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: core }
+      - run: cargo test --locked
+        working-directory: core
+
+  deploy-production:
+    name: deploy:production
+    needs: [build-production, test-rust]
+    runs-on: ubuntu-latest
+    concurrency: { group: pushleft-production }
+    environment: { name: production, url: https://gliph.sh }
+    steps:
+      - uses: actions/checkout@v5
+      - run: ci/install-pl.sh && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: pl release --production --commit "$GITHUB_SHA"
+        env: { PUSHLEFT_TOKEN: "${{ secrets.PUSHLEFT_TOKEN }}" }
 
   # The web client (with the wasm core), built once and bundled by every OS build.
   web:
@@ -76,7 +101,7 @@ jobs:
         with: { name: web-dist, path: web/dist }
 
   desktop:
-    needs: [deploy, web]
+    needs: [deploy-production, web]
     strategy:
       fail-fast: true
       matrix:
