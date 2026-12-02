@@ -207,6 +207,8 @@ type User struct {
 
 var ErrNotFound = errors.New("not found")
 
+var ErrSuspended = errors.New("account suspended")
+
 // Invite failures are told apart from account failures so the HTTP layer can
 // answer 403 rather than 400, the way it always has.
 var (
@@ -366,7 +368,10 @@ func (s *Store) UserByToken(t string) (*User, error) {
 	// Every HTTP request and every socket connect lands here — the single
 	// busiest read on the server.
 	if err := s.r.QueryRow(`SELECT user_id,created_at FROM sessions WHERE token=?`, t).Scan(&uid, &created); err != nil {
-		return nil, ErrNotFound
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err // the store, not the token: clients must not sign out over it
 	}
 	// Fail closed on an unparseable timestamp. Every row is written by now(),
 	// so the only way to get here is a corrupted or hand-edited one, and an
@@ -376,7 +381,7 @@ func (s *Store) UserByToken(t string) (*User, error) {
 	}
 	u, err := s.UserByID(uid)
 	if err == nil && u.Susp {
-		return nil, errors.New("account suspended")
+		return nil, ErrSuspended
 	}
 	return u, err
 }

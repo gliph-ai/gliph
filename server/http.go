@@ -33,9 +33,23 @@ func (s *Server) authUser(r *http.Request) (*User, error) {
 		t = r.URL.Query().Get("token")
 	}
 	if t == "" {
-		return nil, errors.New("no token")
+		return nil, ErrNotFound
 	}
 	return s.St.UserByToken(t)
+}
+
+// failAuth answers a failed authUser. A 401 tells clients to sign out (the
+// socket and /api/me), so a store failure must not look like one.
+func failAuth(w http.ResponseWriter, err error) {
+	if isStoreError(err) {
+		fail(w, 503, "try again")
+		return
+	}
+	fail(w, 401, "unauthorized")
+}
+
+func isStoreError(err error) bool {
+	return !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrSuspended)
 }
 
 func (s *Server) Routes(webDir, uploadDir string) http.Handler {
@@ -105,7 +119,7 @@ func (s *Server) RoutesWith(webDir, uploadDir, downloadDir string) http.Handler 
 	mux.HandleFunc("GET /api/me", func(w http.ResponseWriter, r *http.Request) {
 		u, err := s.authUser(r)
 		if err != nil {
-			fail(w, 401, "unauthorized")
+			failAuth(w, err)
 			return
 		}
 		// The switcher polls this on every server it is NOT looking at, so the
@@ -279,7 +293,7 @@ func (s *Server) RoutesWith(webDir, uploadDir, downloadDir string) http.Handler 
 	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
 		u, err := s.authUser(r)
 		if err != nil {
-			fail(w, 401, "unauthorized")
+			failAuth(w, err)
 			return
 		}
 		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})

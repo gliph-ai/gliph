@@ -590,7 +590,9 @@ final class Store: ObservableObject {
                     self.retry = 0
                     self.receive(on: task)
                 case .failure:
-                    self.dropped()
+                    // The upgrade refused the token (pruned, expired, signed
+                    // out by an admin): redialling would loop forever.
+                    if (task.response as? HTTPURLResponse)?.statusCode == 401 { self.signOut() } else { self.dropped() }
                 }
             }
         }

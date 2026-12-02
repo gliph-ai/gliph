@@ -694,7 +694,9 @@ export class Client {
     this.ws = ws;
     this.dialAt = Date.now();
 
+    let opened = false;
     ws.onopen = () => {
+      opened = true;
       this.retry = 0;
       this.lastSeen = Date.now();
       this.onConnected?.();
@@ -718,6 +720,15 @@ export class Client {
       // late; it must not mark the new session offline or redial.
       if (this.ws !== ws) return;
       this.ws = null;
+      // A socket refused before it opened may be a dead token (pruned, expired,
+      // a reset dev database): the upgrade's 401 never reaches JS, so ask
+      // /api/me. Without this the app sits on "reconnecting…" forever.
+      if (!opened) {
+        const token = this.token; // a server switch mid-check must not sign the new one out
+        fetch(this.api("/api/me"), { headers: { Authorization: `Bearer ${token}` } })
+          .then((r) => { if (r.status === 401 && this.ws === null && this.token === token) this.logout(); })
+          .catch(() => {}); // unreachable: an outage, keep redialling
+      }
       this.dispatch(this.core.disconnected(Date.now()));
       this.retry = Math.min(this.retry + 1, 4); // 1s … 8s; focus/online redial at once
       this.redial = setTimeout(() => this.connect(), 500 * 2 ** this.retry);
