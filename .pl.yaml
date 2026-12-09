@@ -92,6 +92,9 @@ roles:
     secrets: [{ name: TURN_SECRET, as: env }]
     tmpfs: [{ path: /tmp, size: 16MiB }]
     resources: { cpu: 0.25, memory: 256MiB }
+# www → bare: a 301 at the edge, written as a Cloudflare rule by Pushleft.
+domain_redirects:
+  - { from: www.gliph.sh, to: gliph.sh }
 data:
   postgres:
     plan: dev

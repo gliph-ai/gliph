@@ -40,19 +40,21 @@ Shell access: `pl --org gliph exec web --production -- sh`.
 
 ## DNS
 
-Registered at Porkbun, DNS served by Porkbun (API access is enabled on the
-domain, so records can be changed over the API — no dashboard trip needed).
+Registered at Porkbun, DNS served by Cloudflare since 2026-12-09 (Cloudflare
+account a2f39a0f…). Change records in Cloudflare, not at Porkbun.
 
 | name | type | value |
 |------|------|-------|
-| `gliph.sh` | ALIAS | `gliph--64a9c3f0.apps.pushleft.dev` |
+| `gliph.sh` | CNAME (flattened) | `gliph--64a9c3f0.apps.pushleft.dev` |
 | `www.gliph.sh` | CNAME | `gliph--64a9c3f0.apps.pushleft.dev` |
 | `_pushleft-challenge…` | TXT | Pushleft's domain checks for the two above |
 | `turn.gliph.sh` | A | 148.251.246.134 (pl-app-2, the TURN role's public ports) |
 | `<token>._domainkey.gliph.sh` | CNAME | `<token>.dkim.amazonses.com` (three of them, see below) |
 
 The parking records (apex `ALIAS` and `*.gliph.sh CNAME` → `pixie.porkbun.com`)
-were deleted. Both hosts are on the ingress and the certificate.
+were deleted. Both hosts are on the ingress and the certificate. `www` answers
+with a 301 to the bare domain: `domain_redirects` in `.pl.yaml`, which Pushleft
+writes as a Cloudflare rule (`pl --org gliph domain redirects`).
 
 ## Releasing
 
@@ -126,7 +128,12 @@ equivalent, for when nobody can reach the console, is still
 
 ## STUN/TURN (coturn)
 
-`deploy/prod/coturn.tf` runs coturn on the node — hostNetwork (TURN is raw
+Today TURN is the `turn` role in `.pl.yaml` at **`turn.gliph.sh:3478`**
+(UDP only; the server's `-stun`/`-turn` flags point there). `gliph.sh` itself
+is Pushleft's edge and carries no STUN or TURN. What follows is the Rancher-era
+setup, kept for its firewall notes.
+
+`deploy/prod/coturn.tf` ran coturn on the node — hostNetwork (TURN is raw
 public UDP, a ClusterIP cannot carry it), riding `gliph.sh` itself on 3478
 (the DNS already points at the node), relay range 49160–49200, listeners and
 relays pinned to the public IP (`turn_public_ip`) so CNI addresses never leak
@@ -137,7 +144,7 @@ credentials from that shared secret (`server/ice.go`) and serves them at
 `GET /api/ice` to p2p transfers and room0 voice.
 
 UDP 3478 and the relay range 49160–49200 are open in Hetzner Robot's firewall
-as of 2026-09-03, so `stun_url` is `stun:gliph.sh:3478` and both TURN
+as of 2026-09-03, so `stun_url` was `stun:gliph.sh:3478` and both TURN
 transports are first-class — verified end-to-end against prod with a real
 credential over UDP (401 challenge → authed Allocate → relayed address
 `168.119.64.32:49197`, inside the range).
@@ -200,7 +207,7 @@ signs it with SigV4 in about forty lines.
 
 **`mail_from` has to be an identity verified in that account.** gliph.sh
 verified as a domain identity on 2026-09-10, with its three DKIM CNAMEs
-published at Porkbun (the tokens are in the DNS table above, and SES lists them
+published in DNS (the tokens are in the DNS table above, and SES lists them
 under the identity if they are ever needed again). Digests go out as
 `noreply@gliph.sh`. `devops@erip.me` is verified on the same account and is
 what to fall back to if the domain is ever removed.
