@@ -32,10 +32,19 @@ set -euo pipefail
 
 ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/opt/llvm/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/share/mise/shims:$PATH"
 # launchd starts the CI runner with no locale, and makensis on macOS dies with
 # std::bad_alloc under a C locale. Any UTF-8 locale fixes it.
 export LANG="${LANG:-en_US.UTF-8}"
+
+# Publishing needs the admin role in the gliph org: PUSHLEFT_TOKEN if set (a
+# token picks its own org; --org is refused with one), else the stored pl login.
+# Checked now, not after the long build.
+publish() { if [ -n "${PUSHLEFT_TOKEN:-}" ]; then pl "$@"; else pl --org gliph "$@"; fi; }
+# whoami prints "<who> · <org> (<id>) · <role> rw".
+[ "${1:-}" = "--no-publish" ] || publish whoami 2>/dev/null | grep -Eq ' · gliph \(.*\) · (owner|admin) rw( |$)' ||
+  { echo "release-desktop: needs owner or admin in the gliph org (pl whoami)" >&2; exit 1; }
 
 V="$(bin/version)"
 export GLIPH_VERSION="$(bin/version --long)"
@@ -122,23 +131,7 @@ ls -la "$OUT"
 # newest release, so a client that polls mid-upload still sees the previous
 # one, never a manifest pointing at a missing installer. An upload replaces
 # the object, so a failed run is safe to repeat.
-# Needs the admin role in the gliph org (gliph moved there from empire on
-# 2026-11-27). An admin service token of that org lives in ~/.gliph-org-pl-token
-# (a new name: ~/.gliph-pl-token held the empire one),
-# mode 0600, on this Mac only. It is the same admin token as CI's
-# PUSHLEFT_TOKEN (production deploys need admin).
-# Without the file, the stored pl login on this Mac is used.
 BUCKET="${GLIPH_BUCKET:-files}"
-PLTOKEN="${GLIPH_PL_TOKEN_FILE:-$HOME/.gliph-org-pl-token}"
-# Exported inside a subshell, never passed as an argument: argv shows up in
-# any process listing on this machine, the environment does not.
-publish() {
-  if [ -r "$PLTOKEN" ]; then
-    (export PUSHLEFT_TOKEN="$(cat "$PLTOKEN")"; pl "$@") # a token picks its own org; --org is refused with one
-  else
-    (unset PUSHLEFT_TOKEN; pl --org gliph "$@")
-  fi
-}
 publish storage cp -r "$OUT" "$BUCKET:downloads/desktop/$V" --production --project gliph
 publish storage cp "$OUT/latest.json" "$BUCKET:downloads/desktop/latest.json" --production --project gliph --content-type application/json
 echo "== published: $(curl -fsS "$BASE_URL/latest.json" | head -c 200)"
