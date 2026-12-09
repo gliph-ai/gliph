@@ -192,7 +192,7 @@ Gotchas ported verbatim — do not simplify away:
 ICE comes from `GET /api/ice` — the same coturn-shaped endpoint the p2p
 transfers use (`server/ice.go`: `use-auth-secret` ephemeral credentials, so
 a self-hosted coturn works with just the `-stun`/`-turn`/`-turn-secret`
-server flags; `deploy/prod` already has the tfvars). room.ts fetches the
+server flags; `.pl.yaml` sets them for gliph.sh). room.ts fetches the
 list on open and hands it to `voice3d.setIceServers()`; if the server
 configures nothing (or the fetch fails) voice falls back to a hardcoded
 public-STUN pair, which covers every non-symmetric-NAT pairing. Symmetric-NAT

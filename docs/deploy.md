@@ -4,8 +4,8 @@ Production is **https://gliph.sh**: the `gliph` project on Pushleft (org
 `gliph`, environment `production`), described by `.pl.yaml`. It moved there
 from the RKE2 node in November 2026, and from org `empire` to its own org
 `gliph` on 2026-11-27 (the stopped `empire` copy is a fallback until
-2026-12-11; never deploy to it); `deploy/prod` (OpenTofu) is what ran it
-before and is no longer applied.
+2026-12-11; never deploy to it). The OpenTofu setup that ran it before
+(`deploy/prod`) was deleted on 2026-12-09.
 
 ## What runs
 
@@ -132,48 +132,34 @@ equivalent, for when nobody can reach the console, is still
 
 Today TURN is the `turn` role in `.pl.yaml` at **`turn.gliph.sh:3478`**
 (UDP only; the server's `-stun`/`-turn` flags point there). `gliph.sh` itself
-is Pushleft's edge and carries no STUN or TURN. What follows is the Rancher-era
-setup, kept for its firewall notes.
+is Pushleft's edge and carries no STUN or TURN. The comments on the `turn` role
+in `.pl.yaml` carry its firewall ports, relay range and peer rules. `TURN_SECRET`
+is a Pushleft secret shared by both roles: the web role starts with
+`-stun`/`-turn`/`-turn-secret`, mints ephemeral `use-auth-secret` credentials from
+it (`server/ice.go`) and serves them at `GET /api/ice` to p2p transfers and room0
+voice.
 
-`deploy/prod/coturn.tf` ran coturn on the node — hostNetwork (TURN is raw
-public UDP, a ClusterIP cannot carry it), riding `gliph.sh` itself on 3478
-(the DNS already points at the node), relay range 49160–49200, listeners and
-relays pinned to the public IP (`turn_public_ip`) so CNI addresses never leak
-into candidates, RFC1918/CGNAT/link-local peers denied. Setting `turn_secret`
-in the tfvars deploys it AND hands the server its `-stun`/`-turn`/`-turn-secret`
-flags in the same apply; the server mints ephemeral `use-auth-secret`
-credentials from that shared secret (`server/ice.go`) and serves them at
-`GET /api/ice` to p2p transfers and room0 voice.
-
-UDP 3478 and the relay range 49160–49200 are open in Hetzner Robot's firewall
-as of 2026-09-03, so `stun_url` was `stun:gliph.sh:3478` and both TURN
-transports are first-class — verified end-to-end against prod with a real
-credential over UDP (401 challenge → authed Allocate → relayed address
-`168.119.64.32:49197`, inside the range).
-
-Before that the firewall dropped unsolicited inbound UDP while passing all
-TCP, which is worth remembering if candidates ever go quiet again: TURN still
-worked over its TCP transport, and the relay↔peer UDP leg still got through
-because ICE makes the relay send first, opening the stateful pinhole. So a
-symptom of "UDP closed" here is a working call with every candidate relayed
-over TCP, not a dead one.
+If candidates ever go quiet: a firewall that drops unsolicited inbound UDP while
+passing TCP still gives working calls, because TURN falls back to its TCP
+transport and ICE makes the relay send first, opening the stateful pinhole for
+the relay↔peer UDP leg. So the symptom of "UDP closed" is a working call with
+every candidate relayed over TCP, not a dead one.
 
 ## Not deployed yet
 
 No plugins or bots (the console's **plugins** tab registers one and shows its
 token once, but nothing is connected). The push relay (`gliph -relay`) is built and not deployed; `docs/selfhost.md` has the role it would be. `-push-relay` is an optional server
-flag with a Terraform variable that defaults to empty.
+flag, not set in `.pl.yaml`.
 
 ## iOS push (direct APNs)
 
 The server pushes to Apple itself; there is no relay in between. It needs the
 team's **APNs auth key**: one per team, shared by every app on it, minted once
 in the developer portal (Keys → **+** → *Apple Push Notifications service*;
-Apple shows the `.p8` once). gliph.sh uses the existing team key, held in
-`terraform.tfvars` as `apns_key` / `apns_key_id` (see `tfvars.example`); a
-`tofu apply` carries it over.
+Apple shows the `.p8` once). gliph.sh uses the existing team key, held as the Pushleft secret `APNS_KEY`
+(`pl --org gliph secrets set APNS_KEY --production < key.p8`).
 
-The key lands as the `apns` secret mounted at `/secrets/apns.p8`, and the server
+The key is mounted at `/secrets/apns.p8`, and the server
 starts with `-apns-key … -apns-key-id … -apns-team-id KF53B4S5HD`. The topic is
 the bundle id `chat.gliph.mobile`. Production and sandbox gateways are both
 tried, so a phone installed from Xcode and one from TestFlight are woken by the
@@ -200,8 +186,8 @@ never a line of what was said (`server/email.go`).
 gliph.sh uses the shared **devops@erip.me** AWS account, eu-west-1, the same
 credential husttle, lugha and verna send on. It is out of the SES sandbox
 (50,000/day, 15/sec), so it can mail any address, not just verified ones.
-Credentials live in `terraform.tfvars` as `ses_access_key_id` /
-`ses_secret_access_key`; rotating them means rotating the other services too.
+Credentials are the Pushleft secrets `SES_KEY_ID` / `SES_SECRET`
+(`pl --org gliph secrets set NAME --production`); rotating them means rotating the other services too.
 
 The server starts with `-ses-key-id … -ses-secret … -ses-region eu-west-1
 -mail-from …`. There is no AWS SDK: SES is one signed POST, and `server/email.go`
