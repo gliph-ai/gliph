@@ -61,7 +61,7 @@ roles:
     tmpfs: [{ path: /tmp, size: 64MiB }]
     resources: { cpu: 0.5, memory: 1GiB }
     route:
-      domains: [gliph.sh, www.gliph.sh]
+      domains: [gliph.sh]
       # Desktop installers are large downloads; uploads are small.
       timeout: 300
       # The edge refuses TLS 1.2 for these hostnames (spec: all transport TLS 1.3).

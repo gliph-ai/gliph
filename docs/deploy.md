@@ -46,15 +46,17 @@ account a2f39a0f…). Change records in Cloudflare, not at Porkbun.
 | name | type | value |
 |------|------|-------|
 | `gliph.sh` | CNAME (flattened) | `gliph--64a9c3f0.apps.pushleft.dev` |
-| `www.gliph.sh` | CNAME | `gliph--64a9c3f0.apps.pushleft.dev` |
-| `_pushleft-challenge…` | TXT | Pushleft's domain checks for the two above |
+| `www.gliph.sh` | AAAA, proxied | `100::`, a placeholder for the redirect rule (comment "pushleft: domain redirect") |
+| `_pushleft-challenge…` | TXT | Pushleft's domain check for `gliph.sh` |
 | `turn.gliph.sh` | A | 148.251.246.134 (pl-app-2, the TURN role's public ports) |
 | `<token>._domainkey.gliph.sh` | CNAME | `<token>.dkim.amazonses.com` (three of them, see below) |
 
 The parking records (apex `ALIAS` and `*.gliph.sh CNAME` → `pixie.porkbun.com`)
-were deleted. Both hosts are on the ingress and the certificate. `www` answers
-with a 301 to the bare domain: `domain_redirects` in `.pl.yaml`, which Pushleft
-writes as a Cloudflare rule (`pl --org gliph domain redirects`).
+were deleted. Only `gliph.sh` is on the ingress and the certificate. `www`
+never reaches Pushleft: Cloudflare answers it with a 301 to the bare domain,
+path and query kept. The rule comes from `domain_redirects` in `.pl.yaml`
+(`pl --org gliph domain redirects`). It needs the proxied placeholder: through
+a CNAME to apps.pushleft.dev, that zone took the request before the rule ran.
 
 ## Releasing
 
