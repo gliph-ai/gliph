@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/coder/websocket"
 )
@@ -27,11 +29,7 @@ func fail(w http.ResponseWriter, code int, msg string) {
 }
 
 func (s *Server) authUser(r *http.Request) (*User, error) {
-	t := r.Header.Get("Authorization")
-	t = strings.TrimPrefix(t, "Bearer ")
-	if t == "" {
-		t = r.URL.Query().Get("token")
-	}
+	t := bearer(r)
 	if t == "" {
 		return nil, ErrNotFound
 	}
@@ -302,6 +300,20 @@ func (s *Server) RoutesWith(webDir, uploadDir, downloadDir string) http.Handler 
 		}
 		defer ws.CloseNow()
 		ws.SetReadLimit(1 << 20)
+		// A socket authenticates once and can stay open for days: touch the
+		// session daily so one in use never reaches its expiry.
+		go func(ctx context.Context, tok string) {
+			tick := time.NewTicker(sessionRenew)
+			defer tick.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-tick.C:
+					s.St.UserByToken(tok)
+				}
+			}
+		}(r.Context(), bearer(r))
 		s.serveConn(r.Context(), ws, u, r.URL.Query().Get("client"))
 	})
 

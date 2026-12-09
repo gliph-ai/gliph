@@ -1658,6 +1658,31 @@ func TestSessionExpires(t *testing.T) {
 	}
 }
 
+// TestSessionSlides: a session in daily use outlives the 90 days, and renewing
+// it is one write a day, not one per request.
+func TestSessionSlides(t *testing.T) {
+	s := testServer(t)
+	s.St.CreateUser("dana", "d@x.io", "hunter2hunter2", "member")
+	tok, _, err := s.St.Login("dana", "hunter2hunter2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ago := func(d time.Duration) string { return time.Now().UTC().Add(-d).Format(time.RFC3339) }
+	s.St.db.Exec(`UPDATE sessions SET created_at=?, used_at=? WHERE token=?`, ago(sessionTTL+30*24*time.Hour), ago(2*24*time.Hour), tok)
+	if _, err := s.St.UserByToken(tok); err != nil {
+		t.Fatalf("a session used two days ago was refused: %v", err)
+	}
+	var used string
+	s.St.db.QueryRow(`SELECT used_at FROM sessions WHERE token=?`, tok).Scan(&used)
+	if used < ago(time.Minute) {
+		t.Fatalf("not renewed: used_at %q", used)
+	}
+	s.St.PruneSessions()
+	if _, err := s.St.UserByToken(tok); err != nil {
+		t.Fatalf("the prune dropped a session in use: %v", err)
+	}
+}
+
 // Presence rides on the member list: a socket opening or closing refreshes the
 // channel for everyone in it, with `online` set from the socket registry.
 func TestMemberListCarriesPresence(t *testing.T) {

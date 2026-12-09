@@ -116,6 +116,9 @@ func OpenStore(path string) (*Store, error) {
 		// name, an outgoing one delivers to a URL. A git hook has neither.
 		`ALTER TABLE hooks ADD COLUMN name TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE hooks ADD COLUMN url TEXT NOT NULL DEFAULT ''`,
+		// When a session was last renewed (UserByToken). Empty until its first
+		// renewal; the expiry counts from the later of this and created_at.
+		`ALTER TABLE sessions ADD COLUMN used_at TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, err := db.DB.Exec(ddl(pg, mig)); err != nil && !dupColumn(err) {
 			return nil, fmt.Errorf("migrate: %w", err)
@@ -355,19 +358,22 @@ func (s *Store) Login(nick, pass string) (string, *User, error) {
 	return t, u, err
 }
 
-// sessionTTL is how long a token stays good. An ABSOLUTE cap, not a sliding
-// window: refreshing on every request would be a write per request against the
-// single writer connection (see OpenStore), which is the one thing this store
-// cannot afford. Ninety days is well past any session someone still remembers
-// opening, and the alternative — what this had before — was a token that never
-// expired at all, so a copy lifted from localStorage once was good forever.
-const sessionTTL = 90 * 24 * time.Hour
+// sessionTTL is how long a token stays good without being used. It slides: a
+// session in use is renewed, so someone who opens the app every day is never
+// signed out, and a token lifted from localStorage and left alone dies.
+// Renewal is at most once per sessionRenew, not per request: a write per
+// request against the single writer connection (see OpenStore) is the one
+// thing this store cannot afford.
+const (
+	sessionTTL   = 90 * 24 * time.Hour
+	sessionRenew = 24 * time.Hour
+)
 
 func (s *Store) UserByToken(t string) (*User, error) {
-	var uid, created string
+	var uid, created, used string
 	// Every HTTP request and every socket connect lands here — the single
 	// busiest read on the server.
-	if err := s.r.QueryRow(`SELECT user_id,created_at FROM sessions WHERE token=?`, t).Scan(&uid, &created); err != nil {
+	if err := s.r.QueryRow(`SELECT user_id,created_at,used_at FROM sessions WHERE token=?`, t).Scan(&uid, &created, &used); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -376,8 +382,15 @@ func (s *Store) UserByToken(t string) (*User, error) {
 	// Fail closed on an unparseable timestamp. Every row is written by now(),
 	// so the only way to get here is a corrupted or hand-edited one, and an
 	// auth check is not the place to give something the benefit of the doubt.
-	if ts, err := time.Parse(time.RFC3339, created); err != nil || time.Since(ts) > sessionTTL {
+	if used > created { // RFC3339 UTC strings sort as times; "" sorts first
+		created = used
+	}
+	ts, err := time.Parse(time.RFC3339, created)
+	if err != nil || time.Since(ts) > sessionTTL {
 		return nil, ErrNotFound
+	}
+	if time.Since(ts) > sessionRenew {
+		s.db.Exec(`UPDATE sessions SET used_at=? WHERE token=?`, now(), t)
 	}
 	u, err := s.UserByID(uid)
 	if err == nil && u.Susp {
@@ -393,7 +406,7 @@ func (s *Store) Logout(t string) { s.db.Exec(`DELETE FROM sessions WHERE token=?
 // does not keep a row for every browser tab this server has ever seen.
 func (s *Store) PruneSessions() {
 	cut := time.Now().UTC().Add(-sessionTTL).Format(time.RFC3339)
-	s.db.Exec(`DELETE FROM sessions WHERE created_at < ?`, cut)
+	s.db.Exec(`DELETE FROM sessions WHERE created_at < ? AND used_at < ?`, cut, cut)
 }
 
 // SetPassword resets a password by nick. Used by the -passwd operator flag;
