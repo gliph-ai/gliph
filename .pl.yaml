@@ -89,7 +89,9 @@ roles:
   # the shard registry, at accounts.gliph.sh with a database of its own. The
   # web role's shards verify its sign-on assertions with the public half of
   # GLIPH_CONTROL_KEY. Codes go out through SES, as noreply@gliph.sh. It
-  # registers the web role as shard fsn1-a at boot (-shard, SHARD_SECRET).
+  # registers the web role as shard fsn1-a at boot (-shard, SHARD_SECRET), at
+  # its name inside the environment: https://gliph.sh from a container goes
+  # out to the ingress and does not come back (Pushleft docs/private-hostnames.md).
   control:
     kind: web
     port: 8080
@@ -97,7 +99,7 @@ roles:
     command: >-
       exec gliph-control -addr :8080 -domain gliph.sh -trusted-proxy 10.128.0.0/9
       -mail-from "Gliph <noreply@gliph.sh>"
-      -closed -shard fsn1-a=https://gliph.sh
+      -closed -shard "fsn1-a=http://$PUSHLEFT_ROLE_WEB_HOST:8787"
     secrets:
       - { name: GLIPH_CONTROL_KEY, as: env }
       - { name: GLIPH_ADMIN_SECRET, as: env }
