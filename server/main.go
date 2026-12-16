@@ -61,6 +61,7 @@ func main() {
 		shardSecret = flag.String("shard-secret", "", "bearer token for the /shard provisioning API")
 		shardName   = flag.String("shard-name", "", "this shard's stable name in the team registry (required with -shard)")
 		controlKey  = flag.String("control-key", "", "control plane ed25519 public key (base64) that may assert single sign-on")
+		controlURL  = flag.String("control-url", "", "the control plane's address, where the apps sign in with a gliph account (e.g. https://accounts.gliph.sh)")
 		proxies     = flag.String("trusted-proxy", "127.0.0.0/8,::1/128", "CIDRs whose X-Forwarded-For is believed for rate limits (the reverse proxy in front)")
 		importDB    = flag.String("import-sqlite", "", "copy this SQLite database into an empty PostgreSQL one at boot (one-time move)")
 		// How it listens (listen.go). One of the three is required.
@@ -136,6 +137,7 @@ func main() {
 		Bucket:      bucket,
 		Name:        *shardName,
 		ControlKey:  mustControlKey(*controlKey),
+		ControlURL:  strings.TrimRight(*controlURL, "/"),
 	})
 	defer shard.Close()
 

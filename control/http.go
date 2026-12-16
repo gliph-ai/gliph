@@ -129,6 +129,9 @@ func bearer(r *http.Request) string {
 
 func (a *API) account(r *http.Request) (*Account, error) { return a.St.AccountByToken(bearer(r)) }
 
+// Routes is the API. Any origin may call it: every call is authorised by a
+// bearer token, never a cookie, so a page elsewhere gains nothing it did not
+// already hold. The apps are served from each team's own address.
 func (a *API) Routes() http.Handler {
 	mux := http.NewServeMux()
 
@@ -696,7 +699,21 @@ func (a *API) Routes() http.Handler {
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	})
 
-	return mux
+	return cors(mux)
+}
+
+func cors(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		if r.Method == http.MethodOptions {
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			w.Header().Set("Access-Control-Max-Age", "600")
+			w.WriteHeader(204)
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
 }
 
 // validSlug is deliberately identical to the shard's: an address the control

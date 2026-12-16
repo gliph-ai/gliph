@@ -215,7 +215,7 @@ button { cursor: pointer; border: none; background: none; }
    menubar and nowhere else: no left rail, so the stream keeps the full width
    and there is no second navigation column to explain. */
 
-.serverbar { margin-left: auto; display: flex; align-items: center; gap: 11px; }
+.serverbar { margin-left: auto; display: flex; align-items: center; gap: 11px; min-width: 0; max-width: 50vw; overflow-x: auto; scrollbar-width: none; }
 
 /* where you are, and what is waiting here */
 .serverbar .me {
@@ -234,7 +234,8 @@ button { cursor: pointer; border: none; background: none; }
 .serverbar .sep { width: 1px; height: 20px; background: var(--chrome-dim); opacity: 0.4; }
 
 /* one avatar per OTHER server, with its unread in mIRC brackets */
-.serverbar .srv { display: inline-flex; align-items: center; gap: 4px; }
+.serverbar .srv { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.serverbar .srv .nm { max-width: 9ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .serverbar .srv:hover .av { filter: brightness(1.15); }
 .serverbar .srv:active { transform: translate(1px, 1px); }
 .serverbar .srv.add {

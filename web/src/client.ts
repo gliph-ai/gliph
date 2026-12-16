@@ -217,6 +217,22 @@ export type AlertEv = {
   isDM: boolean; event: NotifyEvent;
 };
 
+/** The gliph account behind an org's teams: its control plane, its session
+ *  there, and the teams already entered with it. */
+const ACCOUNT_KEY = "gliph.account";
+type Account = { control: string; token: string; done: string[] };
+export function loadAccount(): Account | null {
+  try {
+    const a = JSON.parse(localStorage.getItem(ACCOUNT_KEY) ?? "null") as Partial<Account> | null;
+    return a?.control && a.token ? { control: a.control, token: a.token, done: a.done ?? [] } : null;
+  } catch {
+    return null;
+  }
+}
+function saveAccount(a: Account) {
+  localStorage.setItem(ACCOUNT_KEY, JSON.stringify(a));
+}
+
 export class Client {
   private core!: GliphCore;
   private snap: Snapshot = empty;
@@ -334,10 +350,159 @@ export class Client {
     this.dispatch(this.core.addServer(host, body.token, body.user?.nick ?? ""));
   }
 
+  /** Where the server at this address signs in gliph accounts (its control
+   *  plane), or "" for a server that has none, as every self-hosted one. */
+  async controlURL(server: string): Promise<string> {
+    try {
+      const res = await fetch(this.core.normaliseServer(server) + "/api/control");
+      if (!res.ok) return "";
+      return String(((await res.json()) as { url?: string }).url ?? "").replace(/\/$/, "");
+    } catch {
+      return "";
+    }
+  }
+
+  /** Sign in with a gliph account: every team it is in becomes a tab, each
+   *  entered by single sign-on. Not `request()`, for the reason
+   *  addServerLogin gives: no team's token goes anywhere but its own team. */
+  async accountSignIn(email: string, password: string, server: string) {
+    const control = await this.controlURL(server);
+    if (!control) throw new Error("this server has no gliph accounts. Sign in with a nick");
+    const res = await fetch(control + "/api/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password }),
+    });
+    const body = (await res.json().catch(() => null)) as
+      { token?: string; account?: { verified?: boolean }; error?: string } | null;
+    if (!res.ok || !body?.token) throw new Error(body?.error ?? "could not sign in");
+    saveAccount({ control, token: body.token, done: [] });
+    if (body.account?.verified === false) return "verify" as const;
+    await this.enterTeams();
+    return "in" as const;
+  }
+
+  /** A new gliph account: its mail carries the code accountVerify takes. */
+  async accountSignUp(email: string, password: string, server: string) {
+    const control = await this.controlURL(server);
+    if (!control) throw new Error("this server has no gliph accounts");
+    const res = await fetch(control + "/api/signup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password }),
+    });
+    const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    if (!res.ok) throw new Error(body?.error ?? "could not create the account");
+    if ((await this.accountSignIn(email, password, server)) === "in") return "in" as const;
+    return "verify" as const;
+  }
+
+  /** Another code, for one that expired or never arrived. */
+  async accountResend() {
+    const a = loadAccount();
+    if (!a) throw new Error("sign in first");
+    const res = await fetch(a.control + "/api/verify/resend", { method: "POST", headers: { Authorization: `Bearer ${a.token}` } });
+    const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    if (!res.ok) throw new Error(body?.error ?? "could not send a new code");
+  }
+
+  /** The emailed code confirms the address; then the account's teams open. */
+  async accountVerify(code: string) {
+    const a = loadAccount();
+    if (!a) throw new Error("sign in first");
+    const res = await fetch(a.control + "/api/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${a.token}` },
+      body: JSON.stringify({ code: code.trim() }),
+    });
+    const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    if (!res.ok) throw new Error(body?.error ?? "that code did not work");
+  }
+
+  /** The teams the account is in now: where a sign-in may land. */
+  accountTeams: string[] = [];
+
+  /** Enter the account's teams; throws when it can enter none. */
+  async enterTeams() {
+    const { teams, entered, failed, hosts } = await this.syncTeams();
+    this.accountTeams = hosts;
+    if (!teams) throw new Error(failed || "you are in no team yet. Ask an admin to add you");
+    if (!entered) throw new Error(failed || "could not sign on to your teams");
+  }
+
+  /** The gliph account's teams, as tabs: a team not signed in to yet is
+   *  entered by single sign-on. A team signed in to with a password is linked
+   *  to the account once, by sending that session along (the server checks
+   *  the email matches). The tab on screen stays on screen. */
+  async syncTeams(): Promise<{ teams: number; entered: number; failed: string; hosts: string[] }> {
+    const a = loadAccount();
+    if (!a) return { teams: 0, entered: 0, failed: "", hosts: [] };
+    const auth = { Authorization: `Bearer ${a.token}` };
+    const res = await fetch(a.control + "/api/servers", { headers: auth });
+    if (res.status === 401) {
+      localStorage.removeItem(ACCOUNT_KEY);
+      return { teams: 0, entered: 0, failed: "signed out of your gliph account", hosts: [] };
+    }
+    if (!res.ok) return { teams: 0, entered: 0, failed: "", hosts: [] };
+    const { servers = [] } = (await res.json()) as { servers?: { slug: string; host: string; status: string }[] };
+    const before = this.core.activeServer();
+    const proto = new URL(a.control).protocol;
+    let failed = "";
+    let entered = 0;
+    const hosts: string[] = [];
+    for (const t of servers) {
+      if (t.status === "suspended") continue;
+      const host = this.core.normaliseServer(`${proto}//${t.host}`);
+      let had = this.servers().list.find((e) => e.host === host);
+      if (had?.token && a.done.includes(host)) {
+        // Entered before: keep that session while the team still takes it.
+        const me = await fetch(host + "/api/me", { headers: { Authorization: `Bearer ${had.token}` } }).catch(() => null);
+        if (!me || me.status !== 401) { entered++; hosts.push(host); continue; }
+        had = undefined;
+      }
+      try {
+        const sso = await fetch(`${a.control}/api/servers/${encodeURIComponent(t.slug)}/sso`, { method: "POST", headers: auth });
+        const sb = (await sso.json().catch(() => null)) as { assertion?: string; error?: string } | null;
+        if (!sso.ok || !sb?.assertion) throw new Error(sb?.error ?? "could not sign on");
+        // Linking checks the session first and spends nothing when it has
+        // ended, so the same assertion then signs on plainly.
+        const redeem = (token: string) => fetch(host + "/api/sso", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+          body: JSON.stringify({ assertion: sb.assertion, link: !!token }),
+        });
+        // A tab signed in with a password is only ever linked, never
+        // replaced: if its session has ended, it waits for the password.
+        const r = await redeem(had?.token ?? "");
+        if (r.status === 401 && had?.token) throw new Error("sign in with its password once more to link it");
+        const rb = (await r.json().catch(() => null)) as { token?: string; user?: { nick?: string }; error?: string } | null;
+        if (!r.ok || !rb?.token) throw new Error(rb?.error ?? "could not sign on");
+        this.dispatch(this.core.addServer(host, rb.token, rb.user?.nick ?? ""));
+        if (!a.done.includes(host)) a.done.push(host);
+        entered++;
+        hosts.push(host);
+      } catch (err) {
+        failed = `${t.host}: ${err instanceof Error ? err.message : "could not sign on"}`;
+      }
+    }
+    saveAccount(a);
+    // Back to the tab that was on screen, with its token as it is now (this
+    // sync may have renewed it).
+    const now = this.servers().list.find((e) => e.host === before);
+    if (now) this.dispatch(this.core.addServer(now.host, now.token, now.nick));
+    return { teams: servers.length, entered, failed, hosts };
+  }
+
   /** Put another server on screen. The socket goes with it — one server, one
    *  session, one connection. */
   switchTo(host: string) {
     if (!host || host === this.core.activeServer()) return;
+    // On a team's page the address names the team: go to the other team's
+    // own page, so a reload and the bundle's base name the team on screen.
+    if (pageBase) {
+      location.href = host + "/";
+      return;
+    }
     if (this.redial) clearTimeout(this.redial);
     this.redial = null;
     this.ws?.close();
@@ -673,7 +838,10 @@ export class Client {
     this.refresh();
   }
 
-  logout() {
+  /** `chosen`: the person signed out, rather than the team ending the session
+   *  (a 401). Only a choice signs the gliph account out too; an ended session
+   *  is entered again by the account on the next load. */
+  logout(chosen = true) {
     resetUndo(); // one account's history is not the next one's
     const leaving = this.core.activeServer();
     this.closed = true;
@@ -684,6 +852,9 @@ export class Client {
     // goes, the rest of the list stays, and the reload lands on whichever is
     // active afterwards.
     this.dispatch(this.core.forgetServer(leaving));
+    // Entered with the gliph account, the account signs out too, or the next
+    // load would sign straight back in. The other tabs keep their sessions.
+    if (chosen && loadAccount()?.done.includes(leaving)) localStorage.removeItem(ACCOUNT_KEY);
     this.ws?.close();
     location.reload();
   }
@@ -738,7 +909,7 @@ export class Client {
       if (!opened) {
         const token = this.token; // a server switch mid-check must not sign the new one out
         fetch(this.api("/api/me"), { headers: { Authorization: `Bearer ${token}` } })
-          .then((r) => { if (r.status === 401 && this.ws === null && this.token === token) this.logout(); })
+          .then((r) => { if (r.status === 401 && this.ws === null && this.token === token) this.logout(false); })
           .catch(() => {}); // unreachable: an outage, keep redialling
       }
       this.dispatch(this.core.disconnected(Date.now()));

@@ -1,6 +1,6 @@
-import { pageBase } from "./base";
+import { pageBase, pageServer } from "./base";
 import "./theme.css";
-import { Client, clientVersion } from "./client";
+import { Client, clientVersion, loadAccount } from "./client";
 import type { Command } from "./protocol";
 import { render, renderAuth, renderTransfers, toggleSystem, growStream } from "./ui";
 import { checkForUpdate, downloadsURL, initDesktop, installUpdate, isTauri, log, onUpdateAvailable, openExternal, startDrag } from "./desktop";
@@ -43,7 +43,12 @@ const invited = new URLSearchParams(location.search).get("invite") ?? "";
  *  the console just could not tell yet". */
 const next = nextPath(new URLSearchParams(location.search).get("next"));
 const goNext = () => { if (next) location.replace(next); return !!next; };
-let authMode: "login" | "register" = invited ? "register" : "login";
+let authMode: "login" | "register" | "account" | "signup" | "verify" = invited ? "register" : "login";
+/** The server on the sign-in screen signs in gliph accounts. */
+let hasAccounts = false;
+/** An address typed on the sign-in screen, kept across its repaints. */
+let typedServer = "";
+let authNote = "";
 let authErr = "";
 /** A pinned build hides the server field. Triple-tapping the logo shows it, so
  *  a tester can point the shipped app at a different server without a rebuild. */
@@ -149,8 +154,22 @@ client.onUpdate = () => {
  *  were with nothing changed. */
 let addingServer = false;
 
+/** Whether the address on the sign-in screen has gliph accounts, and the
+ *  sign-in it offers to match. A late answer for an address no longer on
+ *  screen changes nothing. */
+function probeAccounts(server: string) {
+  void client.controlURL(server).then((url) => {
+    if ((typedServer || client.server) !== server) return;
+    hasAccounts = !!url;
+    if (!url && (authMode === "account" || authMode === "signup" || authMode === "verify")) authMode = "login";
+    if (url && authMode === "login" && !client.token && !invited && !addingServer) authMode = "account";
+    paint();
+  });
+}
+
 function startAddServer() {
   addingServer = true;
+  typedServer = "";
   authMode = "login";
   authErr = "";
   serverShown = true;
@@ -159,6 +178,7 @@ function startAddServer() {
 
 export function cancelAddServer() {
   addingServer = false;
+  typedServer = "";
   paint();
 }
 
@@ -173,16 +193,24 @@ function paint() {
     // server, so hiding the field there would leave nowhere to sign in.
     const form = app.querySelector<HTMLFormElement>("#authform");
     const kept = form ? new FormData(form) : null;
+    // A repaint can come while someone types (an address probe answering):
+    // the caret goes back where it was.
+    const focused = document.activeElement instanceof HTMLInputElement && form?.contains(document.activeElement)
+      ? { id: document.activeElement.id, start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd }
+      : null;
     // nosemgrep: javascript.browser.security.insecure-innerhtml, javascript.browser.security.insecure-document-method -- renderAuth() escapes server, error and invite
     app.innerHTML = renderAuth(
       authMode,
-      addingServer ? "" : client.server,
+      typedServer || (addingServer ? "" : client.server),
       authErr,
       addingServer || serverShown || !client.server,
       invited,
       authMenu,
       addingServer,
+      hasAccounts,
+      authNote,
     );
+    authNote = "";
     // Opening the menu or switching mode rebuilds this form under someone's
     // hands. Put back what they had typed — but only into the fields the render
     // left empty, so "use the standard server" still wins over the old address.
@@ -190,6 +218,13 @@ function paint() {
       const el = app.querySelector<HTMLInputElement>(`#authform [name="${k}"]`);
       if (el && !el.value) el.value = String(v);
     });
+    if (focused?.id) {
+      const el = document.getElementById(focused.id);
+      if (el instanceof HTMLInputElement) {
+        el.focus();
+        try { el.setSelectionRange(focused.start, focused.end); } catch { /* email inputs have no selection */ }
+      }
+    }
     wireAuth();
     return;
   }
@@ -373,6 +408,14 @@ function wireAuth() {
   app.querySelector<HTMLButtonElement>('[data-act="customserver"]')
     ?.addEventListener("click", () => { serverShown = true; authMenu = false; paint(); });
 
+  // A typed address may have gliph accounts where the last one had none, or
+  // the other way round: what it offers follows the address.
+  app.querySelector<HTMLInputElement>("#auth-server")?.addEventListener("change", (e) => {
+    const typed = (e.target as HTMLInputElement).value.trim();
+    typedServer = typed;
+    if (typed) probeAccounts(typed);
+  });
+
   app.querySelector<HTMLButtonElement>('[data-act="canceladd"]')
     ?.addEventListener("click", cancelAddServer);
 
@@ -381,7 +424,9 @@ function wireAuth() {
   app.querySelector<HTMLButtonElement>('[data-act="defaultserver"]')
     ?.addEventListener("click", () => {
       client.useDefaultServer();
+      typedServer = "";
       serverShown = false;
+      probeAccounts(client.server);
       authErr = "";
       authMenu = false;
       paint();
@@ -391,6 +436,21 @@ function wireAuth() {
     ?.addEventListener("click", () => { authMode = "register"; authErr = ""; authMenu = false; paint(); });
   app.querySelector<HTMLButtonElement>('[data-act="tologin"]')
     ?.addEventListener("click", () => { authMode = "login"; authErr = ""; authMenu = false; paint(); });
+  app.querySelector<HTMLButtonElement>('[data-act="resendcode"]')?.addEventListener("click", async () => {
+    authMenu = false;
+    try {
+      await client.accountResend();
+      authErr = "";
+      authNote = "we sent a new code";
+    } catch (err) {
+      authErr = err instanceof Error ? err.message : "could not send a new code";
+    }
+    paint();
+  });
+  app.querySelector<HTMLButtonElement>('[data-act="tosignup"]')
+    ?.addEventListener("click", () => { authMode = "signup"; authErr = ""; authMenu = false; paint(); });
+  app.querySelector<HTMLButtonElement>('[data-act="toaccount"]')
+    ?.addEventListener("click", () => { authMode = "account"; authErr = ""; authMenu = false; paint(); });
 
   // The second door: no account, no server, nobody to ask for permission. Only
   // the nick field is read — everything else on this form is about a server
@@ -417,6 +477,31 @@ function wireAuth() {
     if (!server) { authErr = "enter your server address, e.g. http://localhost:8787"; return paint(); }
     try {
       authErr = "";
+      if (authMode === "account" || authMode === "signup" || authMode === "verify") {
+        const email = String(f.get("email") ?? ""), password = String(f.get("password") ?? "");
+        if (authMode === "verify") {
+          // The code is spent the moment it works: from here on the account
+          // is confirmed, whether or not it is in a team yet.
+          await client.accountVerify(String(f.get("code") ?? ""));
+          authMode = "account";
+          try {
+            await client.enterTeams();
+          } catch (err) {
+            authNote = `your account is confirmed. ${err instanceof Error ? err.message : ""}`;
+            paint();
+            return;
+          }
+        } else {
+          const got = authMode === "signup" ? await client.accountSignUp(email, password, server)
+            : await client.accountSignIn(email, password, server);
+          if (got === "verify") { authMode = "verify"; paint(); return; }
+        }
+        // A team's page the account is not in sends you to one it is in.
+        const teams = client.accountTeams;
+        if (pageBase && !teams.includes(pageServer()) && teams[0]) location.href = teams[0] + "/";
+        else location.reload();
+        return;
+      }
       if (addingServer) {
         // Signing in somewhere else. The session on screen is untouched until
         // this succeeds; the reload comes up on the new server, because adding
@@ -427,6 +512,8 @@ function wireAuth() {
       }
       if (authMode === "login") {
         await client.login(String(f.get("nick")), String(f.get("password")), server);
+        // Signed in with a password: a saved gliph account links this team now.
+        if (loadAccount()) void client.syncTeams().then(() => paint()).catch(() => {});
       } else {
         await client.register(
           String(f.get("nick")), String(f.get("email")),
@@ -1192,6 +1279,19 @@ if (client.token) {
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") pollServers();
   });
+}
+
+// A server with a control plane signs in gliph accounts: offer that first.
+// Signed in already, a team the account joined since appears as a tab.
+if (client.server) probeAccounts(client.server);
+if (loadAccount()) {
+  void client.syncTeams().then(({ hosts }) => {
+    // No session on screen: a team page the account is not in goes to one it
+    // is in; one it just entered (or, on a server's own host, any) opens.
+    if (!client.token && pageBase && !hosts.includes(pageServer()) && hosts[0]) location.href = hosts[0] + "/";
+    else if (!client.token && client.servers().list.some((e) => e.token && (!pageBase || e.host === pageServer()))) location.reload();
+    else paint();
+  }).catch(() => {});
 }
 
 // ponytail: dev-only look at the notification cards. /?demo fires one of each

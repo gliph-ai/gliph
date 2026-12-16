@@ -90,6 +90,9 @@ type ShardOpts struct {
 	// default, and what every self-hosted server runs with — means this server
 	// accepts no single sign-on at all and keeps passwords and invites.
 	ControlKey ed25519.PublicKey
+	// ControlURL is where the apps sign in with a gliph account, told to them
+	// at /api/control. Empty: there is none, and they sign in per server.
+	ControlURL string
 }
 
 type Shard struct {
@@ -465,6 +468,17 @@ func (sh *Shard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		sh.shardRoutes(w, r)
 		return
 	}
+	// The same CORS as a team's own routes, for the ones answered here
+	// (/api/control, /api/sso): the apps call them from other origins.
+	cors(http.HandlerFunc(sh.serve)).ServeHTTP(w, r)
+}
+
+func (sh *Shard) serve(w http.ResponseWriter, r *http.Request) {
+	// Where to sign in with a gliph account, for a team's page at any path.
+	if r.Method == http.MethodGet && (r.URL.Path == "/api/control" || strings.HasSuffix(r.URL.Path, "/api/control")) {
+		writeJSON(w, 200, map[string]string{"url": sh.opts.ControlURL})
+		return
+	}
 	// The bundle's own folders at an org's root (/assets, /fonts) come
 	// first: every team's page loads from there, and a team by that name
 	// would otherwise take them over.
@@ -586,6 +600,10 @@ func (sh *Shard) sso(w http.ResponseWriter, r *http.Request, t *Tenant) {
 	}
 	var d struct {
 		Assertion string `json:"assertion"`
+		// Link: the bearer's account must be the one signed on to, or
+		// nothing happens. An app signed in with a password asks this, so a
+		// mismatch never swaps its tab to another account.
+		Link bool `json:"link"`
 	}
 	json.NewDecoder(r.Body).Decode(&d)
 	c, err := verifyAssertion(sh.opts.ControlKey, t.Slug, d.Assertion, time.Now())
@@ -593,11 +611,47 @@ func (sh *Shard) sso(w http.ResponseWriter, r *http.Request, t *Tenant) {
 		fail(w, 403, err.Error())
 		return
 	}
-	if err := t.St.SpendAssertion(c.Jti, c.Exp); err != nil {
-		fail(w, 403, err.Error())
+	// Linking: asked for, a password account becomes this gliph account's
+	// when the request also holds a session on it and the addresses match.
+	// Both are proof: the password signed it in, the control plane confirmed
+	// the email. The link and the spent assertion commit together, and a
+	// refused link spends nothing.
+	link := ""
+	if d.Link {
+		me, err := t.St.UserByToken(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		switch {
+		case err != nil:
+			fail(w, 401, "that session has ended")
+			return
+		case !strings.EqualFold(strings.TrimSpace(me.Email), c.Email):
+			fail(w, 409, "your account on this team has another email than your gliph account")
+			return
+		}
+		link = me.ID
+	}
+	tx, err := t.St.db.Begin()
+	if err != nil {
+		fail(w, 500, err.Error())
 		return
 	}
-	tok, u, err := t.St.SSOSession(c.Email, c.Nick, c.Role == "owner", c.Managed, c.Ver)
+	if _, err := tx.Exec(`INSERT INTO sso_spent(jti,exp) VALUES(?,?)`, c.Jti, c.Exp); err != nil {
+		tx.Rollback()
+		fail(w, 403, "assertion already used")
+		return
+	}
+	if link != "" {
+		// The unique index on sign-on emails refuses a second one.
+		if _, err := tx.Exec(`UPDATE users SET sso=1 WHERE id=?`, link); err != nil {
+			tx.Rollback()
+			fail(w, 409, "this gliph account already has an account on this team")
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	tok, u, err := t.St.SSOSession(c.Email, c.Nick, c.Role == "owner", c.Managed, c.Ver, link)
 	if err != nil {
 		fail(w, 403, err.Error())
 		return
@@ -690,7 +744,7 @@ func (sh *Shard) orgRole(w http.ResponseWriter, r *http.Request, slug string) {
 		return
 	}
 	u := &User{}
-	err := t.St.db.QueryRow(`SELECT id,role FROM users WHERE email=? AND sso=1`, email).Scan(&u.ID, &u.Role)
+	err := t.St.db.QueryRow(`SELECT id,role FROM users WHERE LOWER(TRIM(email))=? AND sso=1`, email).Scan(&u.ID, &u.Role)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeJSON(w, 200, map[string]bool{"ok": true}) // no account here yet: the record is enough
 		return

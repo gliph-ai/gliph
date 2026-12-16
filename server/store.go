@@ -106,6 +106,9 @@ func OpenStore(path string) (*Store, error) {
 		// 1 for an account single sign-on created (sso.go). Only those are
 		// ever signed in to by an asserted email.
 		`ALTER TABLE users ADD COLUMN sso INTEGER NOT NULL DEFAULT 0`,
+		// One sign-on account per address, whatever its case: the address is
+		// what single sign-on opens, so two would make the pick luck.
+		`CREATE UNIQUE INDEX IF NOT EXISTS users_sso_email ON users (LOWER(TRIM(email))) WHERE sso = 1`,
 		// Device signing (crypto.go): the account master key, each device's
 		// signature and the sealed master key its approver left for it, and
 		// the key epoch each member joined at for sealed history.

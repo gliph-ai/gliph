@@ -24,9 +24,19 @@ export function serverInk(host: string): string {
   return INK[h % INK.length] ?? INK[0];
 }
 
+/** What a tab says before the server has told us its name: a team at a path
+ *  is its path (acme.gliph.sh/ops is "ops"), a server on its own host is the
+ *  host. */
+export function serverLabel(e: ServerEntry): string {
+  if (e.name) return e.name;
+  const rest = e.host.replace(/^https?:\/\//, "");
+  const slash = rest.indexOf("/");
+  return slash >= 0 ? rest.slice(slash + 1) : rest;
+}
+
 /** Two letters for a server with no icon of its own. */
 export function monogram(e: ServerEntry): string {
-  const src = (e.name || e.host.replace(/^https?:\/\//, "")).replace(/[^a-z0-9]/gi, "");
+  const src = serverLabel(e).replace(/[^a-z0-9]/gi, "");
   return (src.slice(0, 2) || "??").toUpperCase();
 }
 
@@ -62,9 +72,9 @@ export function renderServerBar(c: Client): string {
         .map(
           (e) =>
             `<button class="srv" data-server="${esc(e.host)}"` +
-            ` title="${esc(e.name || e.host)} — ${e.unread > 0 ? `${e.unread} waiting` : "nothing waiting"}` +
+            ` title="${esc(serverLabel(e))} — ${e.unread > 0 ? `${e.unread} waiting` : "nothing waiting"}` +
             `${e.nick ? ` · you are <${esc(e.nick)}>` : ""}">` +
-            `${avatar(e, 22)}${bracket(e.unread)}</button>`,
+            `${avatar(e, 22)}<span class="nm hide-sm">${esc(serverLabel(e))}</span>${bracket(e.unread)}</button>`,
         )
         .join("") +
       `<button class="srv add" data-act="addserver" title="add a server">+</button>`
@@ -94,10 +104,10 @@ export function openServerMenu(c: Client, x: number, y: number, add: () => void)
   for (const e of list) {
     const on = e.host === active;
     items.push({
-      label: e.name || e.host,
+      label: serverLabel(e),
       html:
         `<span class="srvrow${on ? " on" : ""}">${avatar(e, 26)}` +
-        `<span class="txt"><b>${esc(e.name || e.host)}</b>` +
+        `<span class="txt"><b>${esc(serverLabel(e))}</b>` +
         `<span>${esc(e.host.replace(/^https?:\/\//, ""))}${e.nick ? ` · &lt;${esc(e.nick)}&gt;` : ""}</span></span>` +
         (on ? `<span class="ct here">here</span>` : bracket(e.unread)) +
         `</span>`,

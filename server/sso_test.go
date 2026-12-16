@@ -341,3 +341,50 @@ func TestOrgRolesApplyNewestFirst(t *testing.T) {
 		t.Fatalf("an older assertion made a newcomer admin: %s", w.Body)
 	}
 }
+
+// A password account becomes the gliph account's only with both proofs: a
+// session on it (the password) and the control plane's word for the email.
+func TestASignedInPasswordAccountLinksToItsGliphAccount(t *testing.T) {
+	sh, priv := ssoShard(t)
+	acme := sh.tenantFor("acme.gliph.chat")
+	inv, err := acme.St.CreateInvite("member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := acme.St.Register("dana", "Dana@example.com", "correct horse battery", inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertion := func() string {
+		return signAssertion(t, priv, ssoClaims{Jti: id("j"), Aud: "acme", Email: "dana@example.com",
+			Nick: "dana", Exp: time.Now().Add(time.Minute).Unix()})
+	}
+	if w := redeem(sh, "acme.gliph.chat", assertion()); w.Code != 403 {
+		t.Fatalf("signed on to a password account without its password: %d", w.Code)
+	}
+	tok, _, err := acme.St.Login("dana", "correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Asked to link with another email's assertion, nothing changes.
+	other := signAssertion(t, priv, ssoClaims{Jti: id("j"), Aud: "acme", Email: "omar@example.com",
+		Nick: "omar", Exp: time.Now().Add(time.Minute).Unix()})
+	r := httptest.NewRequest("POST", "/api/sso", strings.NewReader(`{"link":true,"assertion":"`+other+`"}`))
+	r.Host = "acme.gliph.chat"
+	r.Header.Set("Authorization", "Bearer "+tok)
+	if w := httptest.NewRecorder(); func() int { sh.ServeHTTP(w, r); return w.Code }() != 409 {
+		t.Fatal("a link with another email went through")
+	}
+	r = httptest.NewRequest("POST", "/api/sso", strings.NewReader(`{"link":true,"assertion":"`+assertion()+`"}`))
+	r.Host = "acme.gliph.chat"
+	r.Header.Set("Authorization", "Bearer "+tok)
+	w := httptest.NewRecorder()
+	sh.ServeHTTP(w, r)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), u.ID) {
+		t.Fatalf("link: %d %s", w.Code, w.Body)
+	}
+	// From now on the gliph account alone signs in, to the same account.
+	if w := redeem(sh, "acme.gliph.chat", assertion()); w.Code != 200 || !strings.Contains(w.Body.String(), u.ID) {
+		t.Fatalf("after the link: %d %s", w.Code, w.Body)
+	}
+}

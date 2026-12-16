@@ -40,7 +40,7 @@ type ssoClaims struct {
 	// stolen assertion worth almost nothing.
 	Exp int64 `json:"exp"`
 	// Jti is the assertion's own id. It is spent on first redemption
-	// (Store.SpendAssertion), so a copied assertion mints nothing.
+	// (sso_spent, in Shard.sso), so a copied assertion mints nothing.
 	Jti string `json:"jti"`
 	// Role is the account's role in the team on the control plane. An
 	// "owner" is this server's admin: whoever created the team runs it.
@@ -52,6 +52,10 @@ type ssoClaims struct {
 	// applies here only if it is newer than the last one this team has.
 	Ver int64 `json:"ver,omitempty"`
 }
+
+// errPasswordAccount: the address has a password account here. Signed in to it,
+// the app sends that session along with the assertion to link the two.
+var errPasswordAccount = errors.New("this email has a password account on this team; sign in with its password once to link it")
 
 var errNoSSO = errors.New("this server does not accept single sign-on")
 
@@ -100,16 +104,6 @@ func verifyAssertion(pub ed25519.PublicKey, slug, assertion string, now time.Tim
 	return &c, nil
 }
 
-// SpendAssertion records an assertion's id, once. The primary key is the
-// check: a second redemption of the same assertion fails the insert. Rows go
-// when the assertion would have expired anyway (PruneSpentAssertions).
-func (s *Store) SpendAssertion(jti string, exp int64) error {
-	if _, err := s.db.Exec(`INSERT INTO sso_spent(jti,exp) VALUES(?,?)`, jti, exp); err != nil {
-		return errors.New("assertion already used")
-	}
-	return nil
-}
-
 func (s *Store) PruneSpentAssertions(now time.Time) {
 	s.db.Exec(`DELETE FROM sso_spent WHERE exp < ?`, now.Unix())
 }
@@ -118,24 +112,29 @@ func (s *Store) PruneSpentAssertions(now time.Time) {
 // vouched for, and mints an ordinary session for it. Everything downstream —
 // every channel, every permission check — sees a normal user row, because it is
 // one.
-func (s *Store) SSOSession(email, wantNick string, owner, managed bool, ver int64) (string, *User, error) {
+func (s *Store) SSOSession(email, wantNick string, owner, managed bool, ver int64, linked string) (string, *User, error) {
 	email = strings.TrimSpace(strings.ToLower(email))
 	if email == "" {
 		return "", nil, errors.New("no email")
 	}
-	// Only an account single sign-on itself created is ever signed in to by
-	// email. A password account with the same address stays its owner's: the
-	// control plane does not prove an address, so trusting it here would let
-	// whoever registered an admin's email there become that admin here.
-	var sso int
+	// Only an account single sign-on created or linked (sso=1) is ever signed
+	// in to by email. A password account with the same address stays its
+	// owner's until its owner links it (linked: that account's id, the one
+	// this redemption is for). Among the accounts for an address, the
+	// sign-on one is picked, never an arbitrary match.
 	u := &User{}
-	err := s.db.QueryRow(`SELECT id,nick,email,role,away,suspended,sso FROM users WHERE email=?`, email).
-		Scan(&u.ID, &u.Nick, &u.Email, &u.Role, &u.Away, &u.Susp, &sso)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
+	q, arg := `SELECT id,nick,email,role,away,suspended FROM users WHERE LOWER(TRIM(email))=? AND sso=1 ORDER BY created_at LIMIT 1`, any(email)
+	if linked != "" {
+		q, arg = `SELECT id,nick,email,role,away,suspended FROM users WHERE id=? AND sso=1`, linked
+	}
+	err := s.db.QueryRow(q, arg).Scan(&u.ID, &u.Nick, &u.Email, &u.Role, &u.Away, &u.Susp)
+	if errors.Is(err, sql.ErrNoRows) && linked == "" {
+		var pw bool
+		s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE LOWER(TRIM(email))=?)`, email).Scan(&pw)
+		if pw {
+			return "", nil, errPasswordAccount
+		}
 		u, err = s.createSSOUser(email, wantNick)
-	case err == nil && sso != 1:
-		return "", nil, errors.New("this email already has a password account on this team; sign in with its password")
 	}
 	if err != nil {
 		return "", nil, err

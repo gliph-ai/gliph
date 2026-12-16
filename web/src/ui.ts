@@ -607,11 +607,16 @@ export function render(
 }
 
 export function renderAuth(
-  mode: "login" | "register", server: string, err: string, showServer = true,
+  mode: "login" | "register" | "account" | "signup" | "verify", server: string, err: string, showServer = true,
   invite = "", menuOpen = false,
   /** Signing in to a SECOND server while already signed in to one. The only
    *  difference is the wording and a way back to where you were. */
   adding = false,
+  /** The server signs in gliph accounts (it has a control plane): email and
+   *  password open every team the account is in. */
+  accounts = false,
+  /** A line that is news, not an error: "we sent a new code". */
+  note = "",
 ): string {
   // Almost nobody types a server address: the web app is served by the server it
   // talks to, and a packaged build is pinned to one. So the field is hidden and
@@ -629,11 +634,18 @@ export function renderAuth(
   // a submit button.
   const row = (act: string, icon: string, label: string) =>
     `<button type="button" data-act="${act}">${label}${icon}</button>`;
-  const menu: string[] = [
+  const menu: string[] = mode === "verify"
+    ? [row("resendcode", icons.invite(13), "send a new code"), row("toaccount", icons.login(13), "sign in with a gliph account")]
+    : mode === "signup"
+    ? [row("toaccount", icons.login(13), "sign in with a gliph account")]
+    : mode === "account"
+    ? [row("tosignup", icons.invite(13), "create a gliph account"), row("tologin", icons.login(13), "sign in with a nick")]
+    : [
     mode === "login"
       ? row("toregister", icons.invite(13), "redeem an invite")
       : row("tologin", icons.login(13), "sign in with an account"),
   ];
+  if (accounts && mode !== "account" && mode !== "signup" && mode !== "verify") menu.unshift(row("toaccount", icons.login(13), "sign in with a gliph account"));
   if (hasDefaultServer()) {
     menu.push(showServer
       ? row("defaultserver", icons.server(13), "use the standard server")
@@ -641,26 +653,32 @@ export function renderAuth(
   }
   // Adding a server: none of the front doors apply, there is a session
   // already. The way back is a plain button under the form, not a menu row.
-  if (adding) menu.length = 0;
+  if (adding) menu.splice(0, menu.length, ...(accounts
+    ? [mode === "account" ? row("tologin", icons.login(13), "sign in with a nick") : row("toaccount", icons.login(13), "sign in with a gliph account")]
+    : []));
   return `
   <div class="auth">
     <div class="panel">
       <h1 class="serif" id="logo">gliph</h1>
-      <div class="sub">${adding ? "sign in to another server" : mode === "login" ? "sign in to your server" : "redeem your invite"}</div>
+      <div class="sub">${mode === "account" ? "sign in to your teams" : mode === "signup" ? "create your gliph account" : mode === "verify" ? "enter the code we emailed you" : adding ? "sign in to another server" : mode === "login" ? "sign in to your server" : "redeem your invite"}</div>
       <form id="authform">
         ${showServer ? `<label for="auth-server">server</label>` : ""}
         <input id="auth-server" name="server" value="${esc(server)}" placeholder="https://chat.example.com"
           ${showServer ? "" : `type="hidden"`}
           inputmode="url" autocapitalize="none" autocorrect="off" spellcheck="false">
-        <label for="auth-nick">nick</label>
-        <input id="auth-nick" name="nick" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="username" required>
+        ${mode === "verify"
+          ? `<label for="auth-code">code</label><input id="auth-code" name="code" inputmode="numeric" autocomplete="one-time-code" required>`
+          : mode === "account" || mode === "signup"
+          ? `<label for="auth-email">email</label><input id="auth-email" name="email" type="email" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required>`
+          : `<label for="auth-nick">nick</label>
+        <input id="auth-nick" name="nick" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="username" required>`}
         ${mode === "register" ? `<label for="auth-email">email</label><input id="auth-email" name="email" type="email" autocapitalize="none" autocorrect="off" spellcheck="false" required>` : ""}
-        <label for="auth-password">password</label>
-        <input id="auth-password" name="password" type="password" autocomplete="current-password" required>
+        ${mode === "verify" ? "" : `<label for="auth-password">password</label>
+        <input id="auth-password" name="password" type="password" autocomplete="${mode === "signup" ? "new-password" : "current-password"}" required>`}
         ${mode === "register" ? `<label for="auth-invite">invite code <span class="sub">(from your server's admin — blank only if you are the first account)</span></label><input id="auth-invite" name="invite" value="${esc(invite)}" autocapitalize="none" autocorrect="off" spellcheck="false">` : ""}
         <div class="splitwrap">
           <div class="split">
-            <button class="go" type="submit">${mode === "login" ? "connect" : "join"}</button>
+            <button class="go" type="submit">${mode === "register" ? "join" : mode === "signup" ? "create" : mode === "verify" ? "confirm" : "connect"}</button>
             ${menu.length ? `<button class="gocaret ${menuOpen ? "open" : ""}" type="button" data-act="authmenu"
               aria-haspopup="true" aria-expanded="${menuOpen}" aria-label="other ways to sign in"
               title="other ways to sign in">${menuOpen ? "&#9650;" : "&#9660;"}</button>` : ""}
@@ -669,8 +687,9 @@ export function renderAuth(
         </div>
       </form>
       ${err ? `<div class="err">${esc(err)}</div>` : ""}
+      ${note ? `<div class="alt quiet">${esc(note)}</div>` : ""}
       ${adding ? `<div class="alt"><button data-act="canceladd">cancel</button></div>` : ""}
-      ${!adding && meshSupported()
+      ${!adding && meshSupported() && mode !== "account" && mode !== "signup" && mode !== "verify"
         ? `<div class="alt">or <button data-act="nearby">chat with people nearby</button></div>`
         : ""}
       ${isTauri() || adding ? "" : `<div class="alt quiet"><a href="${esc(downloadsURL(server))}" target="_blank" rel="noopener">get the Gliph Desktop App</a></div>`}

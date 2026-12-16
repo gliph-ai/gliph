@@ -86,8 +86,15 @@ pub fn normalise(host: &str) -> String {
 
 /// The display name to use before a server has told us its own: the bare
 /// hostname, minus `www.` and the port.
+/// A team at a path on its org's host is named by the path: `ops` for
+/// `https://acme.gliph.sh/ops`.
 fn fallback_name(host: &str) -> String {
     let h = host.split_once("://").map(|(_, rest)| rest).unwrap_or(host);
+    if let Some((_, path)) = h.split_once('/') {
+        if let Some(team) = path.rsplit('/').find(|p| !p.is_empty()) {
+            return team.to_string();
+        }
+    }
     let h = h.split('/').next().unwrap_or(h);
     let h = h.split(':').next().unwrap_or(h);
     h.strip_prefix("www.").unwrap_or(h).to_string()
@@ -275,5 +282,11 @@ mod prefer_tests {
         assert_eq!(s.active, "https://acme.gliph.sh/sales");
         assert!(!s.prefer("https://acme.gliph.sh/design"), "not signed in there");
         assert_eq!(s.active, "https://acme.gliph.sh/sales", "unchanged when absent");
+    }
+
+    #[test]
+    fn a_team_at_a_path_is_named_by_it() {
+        assert_eq!(fallback_name("https://acme.gliph.sh/ops"), "ops");
+        assert_eq!(fallback_name("https://www.acme.example:8443"), "acme.example");
     }
 }

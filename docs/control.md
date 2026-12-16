@@ -225,3 +225,23 @@ and a route change.
   and `track_extra_parameters = search_path, default_transaction_read_only`:
   without the second, a pooled connection runs one team's queries in another
   team's schema. Run `TestTeamsAreSeparateSchemas` through it before enabling.
+
+## Signing in with a gliph account
+
+A shard started with `-control-url` reports it at `GET /api/control` (on any
+team's path). The apps then sign in with email and password against the
+control plane (`POST /api/login`; any origin may call its API, which takes
+bearer tokens only), list the account's teams (`GET /api/servers`) and enter
+each by single sign-on: an assertion from `POST /api/servers/{slug}/sso`,
+redeemed at the team's `POST /api/sso`. Each team becomes a tab with its own
+nick. A new account is created and confirmed from the same screen
+(`/api/signup`, then the emailed code at `/api/verify`). A team session that
+ends is entered again on the next load; signing out of a team signs the
+account out too.
+
+A team with a password account for the same email is linked once: the app
+sends its session on that team along with the assertion and `"link": true`.
+The team links only when the session's account has the assertion's email
+(409 otherwise, 401 when the session has ended, and nothing is spent), so a
+tab never moves to another account. Without the session, sign-on refuses a
+password account.
