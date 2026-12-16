@@ -51,7 +51,7 @@ check("markdown and text fences wrap; code fences do not", () => {
 
 check("@nick is a mention link, an email address is not", () => {
   const out = renderInline("hey @abdullah, mail me@x.io");
-  assert.ok(out.includes('<a class="mention" data-nick="abdullah">@abdullah</a>'), out);
+  assert.ok(out.includes('<a class="mention" data-nick="abdullah" tabindex="0">@abdullah</a>'), out);
   assert.ok(!out.includes('data-nick="x'), out);
 });
 

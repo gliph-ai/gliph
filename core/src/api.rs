@@ -173,6 +173,10 @@ pub fn palette_json(c: &Client, text: &str) -> String {
     serde_json::to_string(&cmds).unwrap_or_else(|_| "[]".into())
 }
 
+pub fn person_commands_json(c: &Client, nick: &str) -> String {
+    serde_json::to_string(&c.person_commands(nick)).unwrap_or_else(|_| "[]".into())
+}
+
 pub fn effects_json(fx: &Effects) -> String {
     serde_json::to_string(fx).unwrap_or_else(|_| "[]".into())
 }

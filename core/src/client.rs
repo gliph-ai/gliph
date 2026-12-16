@@ -2468,6 +2468,40 @@ impl Client {
     }
 
     /// The palette is built entirely from the server-pushed manifest.
+    /// What a right-click (or long-press) on a person offers: the commands
+    /// this user may run whose first argument is a nick, fitted to that
+    /// person in the active channel. `/whois` for everyone; otherwise only op
+    /// and admin ones, so the menu is about the person and not `/slap`. Op or
+    /// deop and voice or devoice by the role they have now; invite only for
+    /// someone not here; nothing that needs a state the client cannot see
+    /// (unban, uninvite).
+    pub fn person_commands(&self, nick: &str) -> Vec<&Command> {
+        let member = self
+            .channels
+            .iter()
+            .find(|c| c.id == self.active)
+            .and_then(|c| c.members.iter().find(|m| m.nick == nick));
+        let role = member.map(|m| m.role.as_str()).unwrap_or("");
+        let here = member.is_some();
+        self.available_commands()
+            .into_iter()
+            .filter(|c| c.args.as_ref().and_then(|a| a.first()).is_some_and(|a| a.r#type == "nick"))
+            // The menu sends the nick alone, so nothing else may be required.
+            .filter(|c| c.args.as_ref().is_some_and(|a| a.iter().skip(1).all(|x| !x.required)))
+            .filter(|c| c.min_role != "member" || c.name == "whois")
+            .filter(|c| match c.name.as_str() {
+                "op" => here && role != "op",
+                "deop" => role == "op",
+                "voice" => here && role != "voice" && role != "op",
+                "devoice" => role == "voice",
+                "kick" | "ban" => here,
+                "invite" => !here,
+                "unban" | "uninvite" => false,
+                _ => true,
+            })
+            .collect()
+    }
+
     pub fn match_commands(&self, text: &str) -> Vec<&Command> {
         if !text.starts_with('/') || text.contains(' ') {
             return Vec::new(); // not a command, or already typing arguments

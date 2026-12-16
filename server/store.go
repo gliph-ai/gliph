@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"golang.org/x/crypto/bcrypt"
 	_ "modernc.org/sqlite"
@@ -233,7 +234,7 @@ var (
 // would stall every other write on the server for that long.
 func (s *Store) Register(nick, email, pass, invite string) (*User, error) {
 	nick = strings.TrimSpace(nick)
-	if nick == "" || strings.ContainsAny(nick, " \t#@+") {
+	if badNick(nick) {
 		return nil, errors.New("invalid nick")
 	}
 	if len(pass) < 8 {
@@ -297,7 +298,7 @@ func (s *Store) Register(nick, email, pass, invite string) (*User, error) {
 
 func (s *Store) CreateUser(nick, email, pass, role string) (*User, error) {
 	nick = strings.TrimSpace(nick)
-	if nick == "" || strings.ContainsAny(nick, " \t#@+") {
+	if badNick(nick) {
 		return nil, errors.New("invalid nick")
 	}
 	if len(pass) < 8 {
@@ -440,8 +441,23 @@ func (s *Store) SetAway(uid, text string) error {
 	return err
 }
 
+// badNick: a nick is one word of printable runes. Commands split on any
+// whitespace, so a newline or a no-break space in a nick would let
+// "/kick that-nick" act on someone else.
+func badNick(nick string) bool {
+	if nick == "" || strings.ContainsAny(nick, "#@+") {
+		return true
+	}
+	for _, r := range nick {
+		if unicode.IsSpace(r) || !unicode.IsPrint(r) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Store) SetNick(uid, nick string) error {
-	if strings.ContainsAny(nick, " \t#@+") || nick == "" {
+	if badNick(nick) {
 		return errors.New("invalid nick")
 	}
 	_, err := s.db.Exec(`UPDATE users SET nick=? WHERE id=?`, nick, uid)

@@ -305,6 +305,11 @@ object Store {
         palette = decode("palette", core.palette(text), emptyList(), Command::list)
     }
 
+    /** What a long-press on a person offers beyond Message: whois and the op
+     *  commands this user may run on them here. The core picks them. */
+    fun personCommands(nick: String): List<Command> =
+        decode("person", core.personCommands(nick), emptyList(), Command::list)
+
     fun channel(cid: String? = null) = snap.channels.firstOrNull { it.id == (cid ?: snap.active) }
 
     val server: String get() = core.server()

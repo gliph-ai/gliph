@@ -252,6 +252,12 @@ final class Store: ObservableObject {
     }
     func setActive(_ cid: String) { run(core.setActive(cid: cid)) }
 
+    /// What a long-press on a person offers beyond Message: whois and the op
+    /// commands this user may run on them here. The core picks them.
+    func personCommands(_ nick: String) -> [Command] {
+        decode([Command].self, from: core.personCommands(nick: nick), or: [])
+    }
+
     /// Long-press → reply. The id is all the core needs: it builds the quote,
     /// puts it on the wire and clears itself when the message goes.
     func setReply(_ eventId: String) { run(core.setReply(eventId: eventId)) }

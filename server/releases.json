@@ -232,5 +232,11 @@
     "date": "2026-12-16",
     "title": "Approve your new devices at once",
     "body": "Type /approve all to see each of your devices that is online and waits for approval, with its code. Check the codes, then type /approve all yes. Each device in the approval list shows the icon of its platform."
+  },
+  {
+    "id": "r-person-menu",
+    "date": "2026-12-16",
+    "title": "Right-click a person",
+    "body": "Right-click a name in the chat or the member list to message or mention that person. A channel op also gets kick, ban, op and voice. On a phone, touch and hold a name in the member list."
   }
 ]

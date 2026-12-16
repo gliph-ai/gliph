@@ -316,6 +316,11 @@ impl GliphClient {
         api::palette_json(&self.inner.borrow(), text)
     }
 
+    /// The commands a menu on a person offers (`Client::person_commands`).
+    pub fn person_commands(&self, nick: &str) -> String {
+        api::person_commands_json(&self.inner.borrow(), nick)
+    }
+
     /// The blob surface, ready to draw.
     pub fn surface(&self) -> String {
         api::surface_json(&self.inner.borrow())
@@ -500,6 +505,10 @@ mod wasm {
         }
         pub fn palette(&self, text: &str) -> String {
             self.0.palette(text)
+        }
+        #[wasm_bindgen(js_name = personCommands)]
+        pub fn person_commands(&self, nick: &str) -> String {
+            self.0.person_commands(nick)
         }
         pub fn surface(&self) -> String {
             self.0.surface()
@@ -711,6 +720,9 @@ mod ffi {
         }
         pub fn palette(&self, text: String) -> String {
             self.inner.palette(&text)
+        }
+        pub fn person_commands(&self, nick: String) -> String {
+            self.inner.person_commands(&nick)
         }
         pub fn surface(&self) -> String {
             self.inner.surface()

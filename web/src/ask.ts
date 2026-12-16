@@ -29,7 +29,8 @@ export function ask(title: string, body: string, verb = "ok"): Promise<boolean> 
     const done = (ok: boolean) => { open = null; root.remove(); document.removeEventListener("keydown", key, true); resolve(ok); };
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape") { e.preventDefault(); done(false); }
-      if (e.key === "Enter") { e.preventDefault(); done(true); }
+      // Enter presses the focused button: cancel when the reader tabbed to it.
+      if (e.key === "Enter") { e.preventDefault(); done((document.activeElement as HTMLElement | null)?.dataset["ok"] !== "0"); }
       e.stopPropagation();
     };
     open = done;

@@ -18,6 +18,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.AlertDialog
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -50,8 +61,25 @@ fun RailView(onPick: () -> Unit) {
         }
         Store.channel()?.let { ch ->
             Title("Members", "${ch.members.size}")
-            ch.members.forEach { m ->
-                Row(Modifier.padding(horizontal = 14.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+            ch.members.forEach { m -> MemberRow(m) }
+        }
+        Text("${snap.serverName.ifEmpty { "gliph" }}\n${snap.commandCount} commands · ${snap.pluginCommandCount} from plugins",
+            style = Face.mono(11f), color = t.muted, modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 16.dp))
+    }
+}
+
+/** A member of the channel. Long-press: message them, and whatever the core
+ *  says this user may do to them here (whois, kick, op...). */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MemberRow(m: Member) {
+    var menu by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf<String?>(null) } // "kick", waiting for its confirm
+    val person = m.kind == "user" && m.nick != Store.snap.user?.nick
+    Box {
+                Row(Modifier.fillMaxWidth()
+                    .combinedClickable(enabled = person, onClick = {}, onLongClick = { menu = true })
+                    .padding(horizontal = 14.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(m.sigil, style = Face.mono(13f, FontWeight.Bold), color = sigilColor(m))
                     Spacer(Modifier.width(7.dp))
                     // Offline regulars stay listed, greyed, IRC style.
@@ -61,10 +89,23 @@ fun RailView(onPick: () -> Unit) {
                         modifier = Modifier.padding(end = 6.dp))
                     if (m.away != null) Text("away", style = Face.mono(10.5f), color = t.muted)
                 }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(text = { Text("message") }, onClick = { menu = false; Store.openDm(m.nick) })
+            Store.personCommands(m.nick).forEach { cmd ->
+                DropdownMenuItem(text = { Text(cmd.name) }, onClick = {
+                    menu = false
+                    if (cmd.name == "kick" || cmd.name == "ban") confirm = cmd.name else Store.submit("/${cmd.name} ${m.nick}")
+                })
             }
         }
-        Text("${snap.serverName.ifEmpty { "gliph" }}\n${snap.commandCount} commands · ${snap.pluginCommandCount} from plugins",
-            style = Face.mono(11f), color = t.muted, modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 16.dp))
+        confirm?.let { name ->
+            AlertDialog(
+                onDismissRequest = { confirm = null },
+                title = { Text("$name ${m.nick}?") },
+                confirmButton = { TextButton(onClick = { confirm = null; Store.submit("/$name ${m.nick}") }) { Text(name) } },
+                dismissButton = { TextButton(onClick = { confirm = null }) { Text("cancel") } },
+            )
+        }
     }
 }
 

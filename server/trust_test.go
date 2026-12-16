@@ -352,3 +352,16 @@ func TestStaleUnapprovedDevicesArePruned(t *testing.T) {
 		t.Fatalf("kept %v", ids)
 	}
 }
+
+func TestANickIsOneWord(t *testing.T) {
+	for _, n := range []string{"dana\nomar", "dana omar", "dana\romar", "dana omar", "", "#x"} {
+		if !badNick(n) {
+			t.Errorf("%q accepted as a nick", n)
+		}
+	}
+	for _, n := range []string{"dana", "omar_2", "ölüm", "dana-x"} {
+		if badNick(n) {
+			t.Errorf("%q refused", n)
+		}
+	}
+}

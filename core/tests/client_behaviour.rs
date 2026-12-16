@@ -1652,3 +1652,34 @@ fn approve_all_lists_online_devices_then_signs_them_on_yes() {
     let fx = a.submit("/approve all yes");
     assert!(!sent_types(&fx).contains(&"device.sign".to_string()));
 }
+
+#[test]
+fn a_menu_on_a_person_offers_what_fits_them() {
+    let mut c = Client::new();
+    let cmd = |name: &str, role: &str| json!({"name":name,"usage":"","desc":"","scope":"channel","min_role":role,"source":"builtin",
+        "args":[{"name":"nick","type":"nick","required":true}]});
+    c.handle_frame(
+        &json!({"t":"hello","d":{"user":{"id":"u_1","nick":"waseem","role":"admin"},
+            "commands":[cmd("whois","member"), cmd("slap","member"), cmd("kick","op"), cmd("op","op"), cmd("deop","op"),
+                        cmd("invite","op"), cmd("unban","op"),
+                        {"name":"tempban","usage":"","desc":"","scope":"channel","min_role":"op","source":"p1",
+                         "args":[{"name":"nick","type":"nick","required":true},{"name":"hours","type":"int","required":true}]},
+                        {"name":"topic","usage":"","desc":"","scope":"channel","min_role":"op","source":"builtin","args":[{"name":"text","type":"rest"}]}],
+            "server":{"name":"gliph.test"}}})
+        .to_string(),
+        NOW,
+    );
+    c.handle_frame(
+        &json!({"t":"state","d":{"channels":[{"id":"c_1","name":"general","role":"op","seq":1,"modes":"nt","history":"open",
+            "members":[{"user_id":"u_1","nick":"waseem","role":"op","kind":"user"},
+                       {"user_id":"u_2","nick":"dana","role":"member","kind":"user"},
+                       {"user_id":"u_3","nick":"omar","role":"op","kind":"user"}]}]}})
+        .to_string(),
+        NOW,
+    );
+    c.set_active("c_1");
+    let names = |nick: &str| c.person_commands(nick).iter().map(|x| x.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names("dana"), ["whois", "kick", "op"], "a member here: no slap, no deop, no invite, no unban");
+    assert_eq!(names("omar"), ["whois", "kick", "deop"], "an op gets deop, not op");
+    assert_eq!(names("zed"), ["whois", "invite"], "someone not here can be invited, not kicked");
+}

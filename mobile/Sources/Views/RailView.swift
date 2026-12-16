@@ -8,6 +8,8 @@ import SwiftUI
 struct RailView: View {
     @EnvironmentObject private var store: Store
     @Environment(\.theme) private var t
+    /// A kick or ban waiting for its confirm: "/kick dana".
+    @State private var confirm: String?
     @Binding var open: Bool
 
     private var channels: [Channel] { store.snap.channels.filter { !$0.is_dm && !$0.nearby } }
@@ -46,6 +48,20 @@ struct RailView: View {
                             }
                         }
                         .padding(.horizontal, 14).padding(.vertical, 3)
+                        .contentShape(Rectangle())
+                        .contextMenu {
+                            if m.kind == "user" && m.nick != store.snap.user?.nick {
+                                Button("Message") { store.openDm(m.nick) }
+                                ForEach(store.personCommands(m.nick)) { cmd in
+                                    let line = "/\(cmd.name) \(m.nick)"
+                                    if ["kick", "ban"].contains(cmd.name) {
+                                        Button(cmd.name, role: .destructive) { confirm = line }
+                                    } else {
+                                        Button(cmd.name) { store.submit(line) }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -59,6 +75,13 @@ struct RailView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(t.rail)
+        .confirmationDialog(confirm.map { String($0.dropFirst()) + "?" } ?? "", isPresented: Binding(
+            get: { confirm != nil }, set: { if !$0 { confirm = nil } }), titleVisibility: .visible) {
+            Button(confirm?.dropFirst().split(separator: " ").first.map(String.init) ?? "", role: .destructive) {
+                if let line = confirm { store.submit(line) }
+                confirm = nil
+            }
+        }
     }
 
     private func sigilColor(_ m: Member) -> Color {

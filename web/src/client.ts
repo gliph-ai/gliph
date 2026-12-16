@@ -550,6 +550,8 @@ export class Client {
   dismissSystem(id: string) { this.dispatch(this.core.dismissSystem(id)); }
   availableCommands(): Command[] { return JSON.parse(this.core.palette("/")) as Command[]; }
   matchCommands(text: string): Command[] { return JSON.parse(this.core.palette(text)) as Command[]; }
+  /** What a menu on a person offers: whois, and the op/admin commands this user may run on a nick. */
+  personCommands(nick: string): Command[] { return JSON.parse(this.core.personCommands(nick)) as Command[]; }
   markRead() { this.dispatch(this.core.markActiveRead()); }
 
   /** What the next message answers, as an event id; "" cancels. The quote, and

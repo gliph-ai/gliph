@@ -163,7 +163,7 @@ export function renderInline(text: string): string {
 /** @nick becomes a link into that person's DM (main.ts wires `data-nick`).
  *  Only at a word start, so an email address is not half a mention. */
 function mentions(escaped: string): string {
-  return escaped.replace(/(^|[\s(])@([\w-]{1,32})\b/g, '$1<a class="mention" data-nick="$2">@$2</a>');
+  return escaped.replace(/(^|[\s(])@([\w-]{1,32})\b/g, '$1<a class="mention" data-nick="$2" tabindex="0">@$2</a>');
 }
 
 /** `like this` — one line only. A backtick pair spanning lines is left alone:

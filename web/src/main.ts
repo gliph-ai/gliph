@@ -17,7 +17,9 @@ import { markSignedIn } from "./session";
 import { openServerMenu } from "./servers";
 import { codepadOpen, colorize, openCodepad } from "./codepad";
 import { activeCustom, applyCustom } from "./themes";
-import { openMenu } from "./menu";
+import { openMenu, type Item } from "./menu";
+import { ask } from "./ask";
+import { esc } from "./escape";
 import { initErrors, reportError } from "./errors";
 
 const app = document.getElementById("app")!;
@@ -707,6 +709,76 @@ function wireStreamMenu() {
   });
 }
 
+/** Right-click on a person (a nick in the stream, an @mention, a member in
+ *  the rail): message them, mention them, and whatever the server's own
+ *  commands let this user do to a nick here, such as /kick for an op. The
+ *  list comes from the manifest, already filtered by role, so a client never
+ *  carries its own list of commands. */
+let nickMenuWired = false;
+function wireNickMenu() {
+  // On the persistent app root, so once: repaints replace what is inside it.
+  if (nickMenuWired) return;
+  nickMenuWired = true;
+  app.addEventListener("contextmenu", (e) => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>("[data-who],[data-nick]");
+    // A real link keeps the browser's own menu (open in new tab).
+    if (!el || (e.target as HTMLElement).closest("a[href]")) return;
+    e.preventDefault();
+    personMenu(el, e.clientX, e.clientY);
+  });
+  // Keyboard: the menu key or Shift+F10 on a focused name.
+  app.addEventListener("keydown", (e) => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>("[data-who],[data-nick]");
+    // Enter on a focused @mention does what its click does: open the DM.
+    if (el?.dataset["nick"] && e.key === "Enter") { e.preventDefault(); return openDm(el.dataset["nick"]); }
+    if (!el || !(e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey))) return;
+    e.preventDefault();
+    const r = el.getBoundingClientRect();
+    personMenu(el, r.left, r.bottom);
+  });
+}
+
+function personMenu(el: HTMLElement, x: number, y: number) {
+  const nick = el.dataset["who"] ?? el.dataset["nick"] ?? "";
+  if (!nick || nick === client.user?.nick) return;
+  const items: Item[] = [
+    { label: nick, html: `<span class="acct"><b>${esc(nick)}</b></span>` },
+    { label: "message", run: () => openDm(nick) },
+    { label: "mention", run: () => mention(nick) },
+  ];
+  // The core picks them: whois, and the op and admin commands on a nick
+  // that the server lets this user run.
+  const dangerous = new Set(["kick", "ban"]);
+  for (const cmd of client.personCommands(nick)) {
+    items.push({
+      label: cmd.name,
+      run: () => {
+        if (!dangerous.has(cmd.name)) return client.runCommand(cmd.name, nick);
+        void ask(`${cmd.name} ${nick}?`, cmd.desc, cmd.name).then((yes) => {
+          if (el.isConnected) el.focus(); // back to the name the menu came from
+          if (yes) client.runCommand(cmd.name, nick);
+        });
+      },
+    });
+  }
+  openMenu(x, y, items);
+}
+
+/** Put @nick in the composer, where the cursor is. */
+function mention(nick: string) {
+  const input = document.getElementById("input") as HTMLInputElement | null;
+  if (!input) return;
+  const at = input.selectionStart ?? input.value.length;
+  const before = input.value.slice(0, at);
+  const pad = before && !before.endsWith(" ") ? " " : "";
+  input.value = `${before}${pad}@${nick} ${input.value.slice(at)}`;
+  draft = input.value; // the composer repaints from draft
+  palette = []; // a suggestion list for the old text no longer applies
+  input.focus();
+  const caret = before.length + pad.length + nick.length + 2;
+  input.setSelectionRange(caret, caret);
+}
+
 /** A quote is a link back to what it answers. The row is already in the DOM —
  *  the renderer only makes a quote clickable when it is — so this scrolls to it
  *  and flashes it, which is the whole feature. */
@@ -807,6 +879,7 @@ function wireApp() {
   }
 
   wireStreamMenu();
+  wireNickMenu();
   wireJumps();
   wireBlobs();
   wireCards();

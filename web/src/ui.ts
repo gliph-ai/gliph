@@ -74,7 +74,7 @@ function renderEvent(c: Client, e: EventRow, onScreen: Set<string>): string {
   switch (e.kind) {
     case "message": {
       const { text, locked } = bodyOf(e);
-      const nick = `<span class="nick" style="color:${nickColor(e.actor)}">&lt;${esc(e.actor)}&gt;</span> `;
+      const nick = `<span class="nick" data-who="${esc(e.actor)}" tabindex="0" style="color:${nickColor(e.actor)}">&lt;${esc(e.actor)}&gt;</span> `;
       if (locked) return `<div class="msg locked">${time}<span class="b">${nick}${esc(text)}</span></div>`;
       // The core has already lifted the quote off a reply. Shown above, clipped
       // to one line; the reply itself gets the gutter bar.
@@ -149,7 +149,7 @@ function renderEvent(c: Client, e: EventRow, onScreen: Set<string>): string {
       const mb = size > 1 << 20 ? `${(size / (1 << 20)).toFixed(1)} MB` : `${Math.ceil(size / 1024)} KB`;
       const exp = e.meta?.["expires_at"] ? ` · expires ${new Date(String(e.meta["expires_at"])).toLocaleDateString()}` : "";
       const at = `<span class="fmeta">@</span> `;
-      const who = `<span class="nick" style="color:${nickColor(e.actor)}">&lt;${esc(e.actor)}&gt;</span>`;
+      const who = `<span class="nick" data-who="${esc(e.actor)}" tabindex="0" style="color:${nickColor(e.actor)}">&lt;${esc(e.actor)}&gt;</span>`;
       // A transfer that went peer to peer: only the two ends have this line at
       // all, and there is no server holding the bytes to link to. The preview
       // comes off the copy in hand — the receiver's, saved when it landed, or
@@ -456,7 +456,7 @@ function renderRail(c: Client): string {
   // hidden, because a channel is also its regulars.
   const members = (ch?.members ?? []).map((m) =>
     `<div class="rl ${m.online || m.kind !== "user" ? "on" : "off"}${m.away ? " away" : ""}">${m.kind === "user" ? sigil(m) : `<span class="sigil bot">${icons.diamond()}</span>`}` +
-    `<span>${esc(m.nick)}</span>` +
+    `<span${m.kind === "user" ? ` data-who="${esc(m.nick)}" tabindex="0"` : ""}>${esc(m.nick)}</span>` +
     (m.unverified ? `<span class="unverified" title="has a device that is not approved yet. it reads nothing encrypted">unapproved device</span>` : "") +
     (m.away ? `<span class="away" title="away: ${esc(m.away)}">${esc(m.away)}</span>` : "") +
     `</div>`).join("");
