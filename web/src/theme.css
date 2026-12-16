@@ -1317,6 +1317,8 @@ code.inl {
 .att { margin: 4px 0 2px 0; max-width: min(520px, 100%); max-height: 50vh; overflow: hidden;
   border: 1px solid var(--border-2); background: var(--bg); cursor: zoom-in; position: relative; }
 .att:empty, .att .slot:empty { display: none; }
+/* A card that failed holds no picture: drop the height a repaint reserved for it. */
+.att[data-state="failed"] { min-height: 0 !important; }
 .att img { display: block; width: 100%; height: auto; }
 /* the cut edge says it is a cut, not the end of the picture */
 .att.cut::after {

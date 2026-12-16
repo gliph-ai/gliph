@@ -171,9 +171,11 @@ export async function loadCard(el: HTMLElement): Promise<void> {
     // nosemgrep: javascript.browser.security.insecure-innerhtml, javascript.browser.security.insecure-document-method -- mediaTag() escapes the blob URL and the link
     else slot.innerHTML = mediaTag(kind, objectURL, url);
     el.dataset["state"] = "loaded";
-  } catch {
+  } catch (err) {
     // A failure here is ordinary — CORS, an offline host, a dead link. Say so
     // and leave the plain link, rather than pretending the card is empty.
+    // A 404 from our own server is a file that was deleted or expired.
+    if (err instanceof Error && err.message === "404" && el.dataset["own"] !== undefined) gone.add(url);
     failed.add(url);
     el.dataset["state"] = "failed";
     // nosemgrep: javascript.browser.security.insecure-innerhtml, javascript.browser.security.insecure-document-method -- failedHTML() escapes the URL
@@ -184,8 +186,10 @@ export async function loadCard(el: HTMLElement): Promise<void> {
 /** URLs that failed to load this session. Remembered so a repaint neither
  *  refetches them nor resizes the card on the way to the same failure. */
 const failed = new Set<string>();
+const gone = new Set<string>();
 
 function failedHTML(url: string): string {
+  if (gone.has(url)) return `<div class="failed">this file was deleted or has expired</div>`;
   return `<div class="failed">could not load — <a href="${esc(url)}"
     target="_blank" rel="noreferrer noopener">open it directly</a></div>`;
 }

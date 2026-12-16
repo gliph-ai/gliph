@@ -53,9 +53,10 @@ function roomMark(e: EventRow): string {
 /** An image attachment under its line: capped at half the viewport, cut off
  *  there, [ - ] / [ + ] to resize, a click for the lightbox. Empty for anything
  *  that is not a picture. */
-function attachment(url: string, name: string): string {
+function attachment(url: string, name: string, own = false): string {
   if (!isImageName(name)) return "";
-  return `<div class="att" data-kind="image" data-url="${esc(url)}"` +
+  // data-own: a file on this server, so a 404 means deleted or expired.
+  return `<div class="att" data-kind="image" data-url="${esc(url)}"${own ? " data-own" : ""}` +
     ` data-name="${esc(name)}" data-auto>` +
     `<div class="attsize"><button data-att="-" title="show less">[ - ]</button>` +
     `<button data-att="+" title="show more">[ + ]</button></div>` +
@@ -169,7 +170,7 @@ function renderEvent(c: Client, e: EventRow, onScreen: Set<string>): string {
       // reader is already authenticated to it and the bytes are already ours.
       // So it previews without asking — capped at half the viewport, cut off
       // there, and the lightbox shows the rest.
-      const preview = attachment(c.fileURL(id), e.body);
+      const preview = attachment(c.fileURL(id), e.body, true);
       return row(
         `${at}${who} sent a file: ` +
         `<a class="fname" href="${esc(c.fileURL(id))}" download>${esc(e.body)}</a> ` +
