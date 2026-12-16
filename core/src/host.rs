@@ -171,6 +171,18 @@ impl GliphClient {
         api::effects_json(&self.inner.borrow_mut().wake())
     }
 
+    /// A device record another connection of this install wrote (see
+    /// `Client::merge_device`).
+    pub fn merge_device(&self, blob: &str) -> String {
+        api::effects_json(&self.inner.borrow_mut().merge_device(blob))
+    }
+
+    /// The servers one gliph account entered, as a JSON array of addresses.
+    pub fn set_key_group(&self, json: &str) {
+        let list: Vec<String> = serde_json::from_str(json).unwrap_or_default();
+        self.inner.borrow_mut().set_key_group(&list);
+    }
+
     pub fn tick(&self, now_ms: i64) -> String {
         api::effects_json(&self.inner.borrow_mut().tick(now_ms))
     }
@@ -429,6 +441,14 @@ mod wasm {
         pub fn wake(&self) -> String {
             self.0.wake()
         }
+        #[wasm_bindgen(js_name = mergeDevice)]
+        pub fn merge_device(&self, blob: &str) -> String {
+            self.0.merge_device(blob)
+        }
+        #[wasm_bindgen(js_name = setKeyGroup)]
+        pub fn set_key_group(&self, json: &str) {
+            self.0.set_key_group(json)
+        }
         pub fn tick(&self, now_ms: f64) -> String {
             self.0.tick(now_ms as i64)
         }
@@ -662,6 +682,12 @@ mod ffi {
         }
         pub fn wake(&self) -> String {
             self.inner.wake()
+        }
+        pub fn merge_device(&self, blob: &str) -> String {
+            self.inner.merge_device(blob)
+        }
+        pub fn set_key_group(&self, json: &str) {
+            self.inner.set_key_group(json)
         }
         pub fn tick(&self, now_ms: i64) -> String {
             self.inner.tick(now_ms)

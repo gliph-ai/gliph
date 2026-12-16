@@ -491,7 +491,12 @@ func (s *Server) handleDeviceSign(c *Conn, raw json.RawMessage) error {
 		if d.Master != "" && d.Master != current {
 			return errors.New("this account already has a signing key")
 		}
-		if sig, _, _ := s.St.deviceTrust(c.device()); sig == "" {
+		// An unapproved device may sign itself, and nothing else: a
+		// signature that verifies against the account's key is proof it holds
+		// that key, as a device approved on another team of the org does
+		// (teams at one address share it). It is what approving it would do.
+		if sig, _, _ := s.St.deviceTrust(c.device()); sig == "" &&
+			!(len(d.Sigs) == 1 && d.Sigs[c.device()] != "" && len(d.Sealed) == 0) {
 			return errors.New("this device is not approved, so it cannot approve another")
 		}
 		d.Master = ""

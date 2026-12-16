@@ -15,7 +15,7 @@ import { currentToast, dismissToast, onUndoChange, takeRedo, takeUndo } from "./
 import { renderUndoToast } from "./ui";
 import { nextPath } from "./redirect";
 import { markSignedIn } from "./session";
-import { openServerMenu } from "./servers";
+import { openServerMenu, serverLabel } from "./servers";
 import { codepadOpen, colorize, openCodepad } from "./codepad";
 import { activeCustom, applyCustom } from "./themes";
 import { openMenu, type Item } from "./menu";
@@ -320,6 +320,67 @@ client.onAlert((a) => {
   }, openChannel);
 });
 
+// The same alert from a team tab not on screen (watch.ts). The card says
+// which team; opening it opens that team, then the channel. The channel rides
+// as "<team address>|<channel id>" so the desktop's notification window,
+// which only hands back a channel, can say both.
+client.onWatchedAlert((a) => {
+  log("info", `alert ${a.event} from ${a.nick} in ${a.channel} on ${a.server}`);
+  if (!shouldAlert({ mine: false, channelActive: false, focused: document.hasFocus() })) return;
+  const team = client.servers().list.find((e) => e.host === a.server);
+  const label = team ? serverLabel(team) : a.server;
+  showAlert({
+    id: a.id,
+    channel: `${a.server}|${a.channel}`,
+    event: a.event,
+    nick: a.nick,
+    where: a.where ? `${a.where} · ${label}` : label,
+    text: a.text,
+    at: Date.now(),
+  }, openTarget);
+});
+
+/** Open a channel, or "<team address>|<channel id>" on another team. */
+function openTarget(target: string) {
+  const bar = target.lastIndexOf("|");
+  if (bar < 0) return openChannel(target);
+  const host = target.slice(0, bar), cid = target.slice(bar + 1);
+  if (host === client.servers().active) return openChannel(cid);
+  // On a team's page the switch is a page load, possibly on another origin:
+  // the channel rides in the address. Otherwise it waits for the switch here.
+  if (pageBase) {
+    location.href = `${host}/#open=${encodeURIComponent(cid)}`;
+    return;
+  }
+  sessionStorage.setItem("gliph.open", cid);
+  client.switchTo(host);
+  openPending();
+}
+
+/** A channel asked for before its team was on screen opens once the team's
+ *  channels have arrived (after a switch, or on the page the switch opened). */
+function openPending() {
+  const m = /^#open=(.+)$/.exec(location.hash);
+  if (m) {
+    sessionStorage.setItem("gliph.open", decodeURIComponent(m[1] ?? ""));
+    window.history.replaceState(null, "", location.pathname + location.search);
+  }
+  const cid = sessionStorage.getItem("gliph.open");
+  if (!cid) return;
+  const until = Date.now() + 15_000;
+  const t = setInterval(() => {
+    if (client.channel(cid)) {
+      clearInterval(t);
+      sessionStorage.removeItem("gliph.open");
+      openChannel(cid);
+    } else if (Date.now() > until) {
+      clearInterval(t);
+      sessionStorage.removeItem("gliph.open");
+    }
+  }, 200);
+}
+openPending();
+
 onStackChange(paint);
 onUndoChange(paint);
 
@@ -338,7 +399,7 @@ if (isTauri()) {
       try { await w.unminimize(); } catch { /* not minimised */ }
       await w.show();
       await w.setFocus();
-      openChannel(e.payload.channel);
+      openTarget(e.payload.channel);
     });
   })();
 }
@@ -1068,7 +1129,7 @@ function wireApp() {
       if ((e.target as HTMLElement).closest("[data-alert-x]")) return;
       const chan = el.dataset["alertChan"]!;
       dismissChannel(chan);
-      openChannel(chan);
+      openTarget(chan);
     });
   }
   for (const el of app.querySelectorAll<HTMLElement>("[data-alert-x]")) {
@@ -1271,6 +1332,7 @@ paint();
 // waiting elsewhere". Repaints only when the core says something changed, so a
 // quiet minute costs one request per server and no DOM work.
 const pollServers = () => void client.pollServers().catch(() => {});
+if (client.token) void client.watchOthers();
 if (client.token) {
   pollServers();
   setInterval(pollServers, 60_000);

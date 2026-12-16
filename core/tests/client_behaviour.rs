@@ -1683,3 +1683,112 @@ fn a_menu_on_a_person_offers_what_fits_them() {
     assert_eq!(names("omar"), ["whois", "kick", "deop"], "an op gets deop, not op");
     assert_eq!(names("zed"), ["whois", "invite"], "someone not here can be invited, not kicked");
 }
+
+/// Teams of one org share the account key: approved on one, a device signs
+/// itself on the others, and a team set up from it reuses the key. A server
+/// at another address never gets it.
+#[test]
+fn a_device_approved_on_one_team_of_an_org_signs_itself_on_the_others() {
+    let mut c = Client::new();
+    // One gliph account entered these three; the fourth team it did not.
+    c.set_key_group(&["https://acme.gliph.test/ops".into(), "https://acme.gliph.test/sales".into(),
+        "https://acme.gliph.test/design".into()]);
+    // Switching teams the way the apps do, which starts a fresh session.
+    let on = |c: &mut Client, server: &str| {
+        c.adopt_server(server, "tok", r#"{"id":"u_1","nick":"waseem","role":"member"}"#, "");
+        let hello = sent(&c.connected("test", NOW)).into_iter().find(|f| f["t"] == "device.hello").unwrap();
+        (hello["d"]["device"].clone(), hello["d"]["pubkey"].clone())
+    };
+    let establish = |c: &mut Client, id: &Value, pubkey: &Value| -> Value {
+        let fx = c.handle_frame(
+            &json!({"t":"device.trust","d":{"master":"","can_establish":true,
+                "devices":[{"id":id,"pubkey":pubkey,"user_id":"u_1"}]}}).to_string(),
+            NOW,
+        );
+        sent(&fx).into_iter().find(|f| f["t"] == "device.sign").expect("signs itself")["d"]["master"].clone()
+    };
+
+    let (id, pubkey) = on(&mut c, "https://acme.gliph.test/ops");
+    let ops_master = establish(&mut c, &id, &pubkey);
+
+    // Sales already has this key (another device set it up): sign, no approval.
+    let (id, pubkey) = on(&mut c, "https://acme.gliph.test/sales");
+    let fx = c.handle_frame(
+        &json!({"t":"device.trust","d":{"master":ops_master,
+            "devices":[{"id":id,"pubkey":pubkey,"user_id":"u_1"}]}}).to_string(),
+        NOW,
+    );
+    let sign = sent(&fx).into_iter().find(|f| f["t"] == "device.sign").expect("signs itself on sales");
+    let sig = sign["d"]["sigs"][id.as_str().unwrap()].as_str().unwrap().to_string();
+    assert!(sign["d"].get("master").is_none(), "it sets no key");
+    assert!(gliph_core::crypto::verify_device(ops_master.as_str().unwrap(), "u_1",
+        id.as_str().unwrap(), pubkey.as_str().unwrap(), &sig));
+
+    // The connection dropped before the server confirmed: the next one signs again.
+    c.disconnected(NOW);
+    c.connected("test", NOW);
+    let fx = c.handle_frame(
+        &json!({"t":"device.trust","d":{"master":ops_master,
+            "devices":[{"id":id,"pubkey":pubkey,"user_id":"u_1"}]}}).to_string(),
+        NOW,
+    );
+    assert!(sent_types(&fx).contains(&"device.sign".to_string()), "signed again after a reconnect");
+
+    // A new team of the org starts on the same key.
+    let (id, pubkey) = on(&mut c, "https://acme.gliph.test/design");
+    assert_eq!(establish(&mut c, &id, &pubkey), ops_master);
+
+    // A team at the address that another account is signed in to does not.
+    let (id, pubkey) = on(&mut c, "https://acme.gliph.test/legal");
+    assert_ne!(establish(&mut c, &id, &pubkey), ops_master);
+
+    // Another address gets a key of its own.
+    let (id, pubkey) = on(&mut c, "https://other.example");
+    assert_ne!(establish(&mut c, &id, &pubkey), ops_master);
+}
+
+/// A key a background connection of this device set up is kept by the client
+/// on screen, which writes the device record; another device's is ignored.
+#[test]
+fn a_key_set_up_in_the_background_is_merged_and_kept() {
+    let saved = |fx: &Effects| fx.iter().find_map(|e| match e {
+        Effect::Persist { key, value, store: Store::Secret } if key == "gliph.device" => Some(value.clone()),
+        _ => None,
+    });
+    let mut c = Client::new();
+    c.set_session("https://gliph.test/ops", "tok", r#"{"id":"u_1","nick":"waseem","role":"admin"}"#);
+    let mut rec: Value = serde_json::from_str(&saved(&c.connected("test", NOW)).expect("a new device is saved")).unwrap();
+    assert!(saved(&c.merge_device(&rec.to_string())).is_none(), "nothing new, nothing saved");
+
+    rec["masters"]["https://gliph.test/sales"] = json!("11".repeat(32));
+    let got: Value = serde_json::from_str(&saved(&c.merge_device(&rec.to_string())).expect("saved")).unwrap();
+    assert_eq!(got["masters"]["https://gliph.test/sales"], json!("11".repeat(32)));
+
+    rec["id"] = json!("someone-else");
+    rec["masters"]["https://gliph.test/design"] = json!("22".repeat(32));
+    assert!(saved(&c.merge_device(&rec.to_string())).is_none(), "another device's record is ignored");
+}
+
+/// A key reset elsewhere stays dropped: a stale copy of the device record from
+/// another connection cannot bring it back.
+#[test]
+fn a_dropped_key_does_not_come_back_from_a_stale_record() {
+    let saved = |fx: &Effects| fx.iter().find_map(|e| match e {
+        Effect::Persist { key, value, store: Store::Secret } if key == "gliph.device" => Some(value.clone()),
+        _ => None,
+    });
+    let mut c = Client::new();
+    c.set_session("https://gliph.test/ops", "tok", r#"{"id":"u_1","nick":"waseem","role":"admin"}"#);
+    let hello = sent(&c.connected("test", NOW)).into_iter().find(|f| f["t"] == "device.hello").unwrap();
+    let fx = c.handle_frame(
+        &json!({"t":"device.trust","d":{"master":"","can_establish":true,
+            "devices":[{"id":hello["d"]["device"],"pubkey":hello["d"]["pubkey"],"user_id":"u_1"}]}}).to_string(),
+        NOW,
+    );
+    let with_key = saved(&fx).expect("the new key is saved");
+    // Reset on another device: the server has a different key now.
+    let fx = c.handle_frame(&json!({"t":"device.trust","d":{"master":"MFkwother","devices":[]}}).to_string(), NOW);
+    let dropped: Value = serde_json::from_str(&saved(&fx).expect("the drop is saved")).unwrap();
+    assert!(dropped["masters"]["https://gliph.test/ops"].as_str().unwrap().starts_with("dropped:"));
+    assert!(saved(&c.merge_device(&with_key)).is_none(), "the stale key stays out");
+}

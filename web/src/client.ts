@@ -26,6 +26,7 @@ import type { Event as NotifyEvent } from "./notify";
 import { isTauri } from "./desktop";
 import { ask } from "./ask";
 import { applyCustom, themeEffect } from "./themes";
+import { Watcher, type Watched } from "./watch";
 
 /** Baked in at build time by vite.config.ts (GLIPH_SERVER). "" in dev and in a
  *  self-hoster's own build. */
@@ -262,6 +263,8 @@ export class Client {
     await init();
     c.core = new GliphCore();
     c.core.restoreServers(localStorage.getItem("gliph.servers") ?? "");
+    // Teams one gliph account entered share a signing key (see watch.ts).
+    c.core.setKeyGroup(JSON.stringify(loadAccount()?.done ?? []));
 
     // An install from before the switcher is signed in to one server, recorded
     // the old way. Adopt it rather than signing everybody out on upgrade.
@@ -486,11 +489,62 @@ export class Client {
       }
     }
     saveAccount(a);
+    this.core.setKeyGroup(JSON.stringify(a.done));
     // Back to the tab that was on screen, with its token as it is now (this
     // sync may have renewed it).
     const now = this.servers().list.find((e) => e.host === before);
     if (now) this.dispatch(this.core.addServer(now.host, now.token, now.nick));
+    if (this.token) void this.watchOthers();
     return { teams: servers.length, entered, failed, hosts };
+  }
+
+  /** Live connections to the team tabs not on screen (watch.ts). */
+  private watchers = new Map<string, Watcher>();
+  private watchRetry: ReturnType<typeof setTimeout> | null = null;
+  private watchedAlerts: ((a: Watched) => void)[] = [];
+  onWatchedAlert(fn: (a: Watched) => void) { this.watchedAlerts.push(fn); }
+
+  /** One watcher per signed-in team that is not on screen; none for the one
+   *  that is, which has the main socket. */
+  async watchOthers() {
+    const { list, active } = this.servers();
+    const want = new Set(list.filter((e) => e.token && e.host !== active).map((e) => e.host));
+    const token = (h: string) => list.find((e) => e.host === h)?.token;
+    // Gone, on screen now, or signed in again with a new token: replaced.
+    for (const [h, w] of this.watchers) if (!want.has(h) || token(h) !== w.token) { w.stop(); this.watchers.delete(h); }
+    if (!want.size) return;
+    // No device key yet: the client on screen makes it first. A watcher would
+    // make one of its own and could not keep it.
+    const device = (await idb.get("gliph.device")) ?? "";
+    if (!device) {
+      this.watchRetry ??= setTimeout(() => { this.watchRetry = null; void this.watchOthers(); }, 3000);
+      return;
+    }
+    for (const e of list) {
+      if (!want.has(e.host) || this.watchers.has(e.host)) continue;
+      const w = new Watcher(e.host, e.token, clientId(), deviceName(),
+        (a) => { for (const fn of this.watchedAlerts) fn(a); },
+        (host, n) => {
+          const cur = this.servers().list.find((x) => x.host === host);
+          if (cur) this.dispatch(this.core.observeServer(host, "", "", "", n, Date.now()));
+        },
+        (host) => {
+          this.watchers.delete(host);
+          this.dispatch(this.core.observeServer(host, "", "", "", 0, Date.now()));
+        },
+        (blob) => {
+          // Kept by this client, and known to every other team at once, so
+          // they share the key rather than each setting up its own. "At
+          // once" is exact: a watcher handles a frame to the end before any
+          // other socket's frame runs (one JS thread), and the key it set up
+          // reaches every other core inside that same handler, so the next
+          // team to establish finds it as a sibling (core sibling_master).
+          this.dispatch(this.core.mergeDevice(blob));
+          for (const o of this.watchers.values()) if (o !== w) o.merge(blob);
+        });
+      this.watchers.set(e.host, w);
+      w.start(device, loadAccount()?.done ?? []);
+    }
   }
 
   /** Put another server on screen. The socket goes with it — one server, one
@@ -513,6 +567,7 @@ export class Client {
     const cache = localStorage.getItem(this.core.cacheKeyFor(host)) ?? "";
     this.dispatch(this.core.switchServer(host, cache, "{}"));
     this.connect();
+    void this.watchOthers();
   }
 
   /** Refresh the bracket on every server we are NOT looking at.
@@ -570,6 +625,7 @@ export class Client {
           if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(e.json);
           break;
         case "Persist":
+          if (e.store === "Secret" && e.key === "gliph.device") for (const w of this.watchers.values()) w.merge(e.value);
           if (e.store === "Secret") void idb.put(e.key, e.value);
           else try { localStorage.setItem(e.key, e.value); } catch { /* quota: keep running */ }
           break;

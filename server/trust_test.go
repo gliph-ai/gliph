@@ -365,3 +365,30 @@ func TestANickIsOneWord(t *testing.T) {
 		}
 	}
 }
+
+// A device that holds the account's key, approved on another team of the org,
+// signs itself here; it signs nothing else, and a key it does not hold fails.
+func TestADeviceHoldingTheKeySignsItself(t *testing.T) {
+	s := testServer(t)
+	dana, _ := s.St.CreateUser("dana", "d@x.io", "hunter2hunter2", "member")
+	master := newKey(t)
+	laptop, lpk := hello(t, s, dana, "dev-laptop")
+	frame(laptop, s, "device.sign", map[string]any{"master": master.pub(),
+		"sigs": map[string]string{"dev-laptop": master.sign(dana.ID, "dev-laptop", lpk)}})
+	phone, ppk := hello(t, s, dana, "dev-phone")
+	_, tpk := hello(t, s, dana, "dev-tablet")
+
+	if n := noticeText(frame(phone, s, "device.sign", map[string]any{
+		"sigs": map[string]string{"dev-phone": newKey(t).sign(dana.ID, "dev-phone", ppk)}})); !strings.Contains(n, "does not verify") {
+		t.Fatalf("a key it does not hold signed it: %q", n)
+	}
+	if n := noticeText(frame(phone, s, "device.sign", map[string]any{
+		"sigs": map[string]string{"dev-tablet": master.sign(dana.ID, "dev-tablet", tpk)}})); !strings.Contains(n, "not approved") {
+		t.Fatalf("an unapproved device signed another: %q", n)
+	}
+	frame(phone, s, "device.sign", map[string]any{
+		"sigs": map[string]string{"dev-phone": master.sign(dana.ID, "dev-phone", ppk)}})
+	if sig, _, _ := s.St.deviceTrust("dev-phone"); sig == "" {
+		t.Fatal("a device holding the key could not sign itself")
+	}
+}

@@ -172,6 +172,10 @@ pub struct Trust {
     /// all yes` signs a device only if its key is still the one whose code was shown.
     #[serde(skip)]
     confirm: Vec<(String, String)>,
+    /// This connection sent its own signature (an org sibling's key). Reset
+    /// on every connection, so a lost one is sent again.
+    #[serde(skip)]
+    self_signed: bool,
 }
 
 /// A device name as people say it. Older builds sent the browser's raw
@@ -272,6 +276,9 @@ pub struct Client {
     identity: Option<Identity>,
     /// server -> master signing secret, hex. See [`DeviceBlob::masters`].
     masters: BTreeMap<String, String>,
+    /// The servers one gliph account entered (the host says which): only
+    /// these share a signing key. Not persisted; the host sets it each run.
+    key_group: BTreeSet<String>,
     pub trust: Trust,
     keys: Keyring,
     /// channel -> member ids last seen, so a departure (and, in a sealed
@@ -368,6 +375,7 @@ impl Default for Client {
             queue: Vec::new(),
             identity: None,
             masters: BTreeMap::new(),
+            key_group: BTreeSet::new(),
             trust: Trust::default(),
             keys: Keyring::default(),
             member_sets: BTreeMap::new(),
@@ -440,6 +448,45 @@ impl Client {
         fresh
     }
 
+    /// The servers one gliph account entered: they share a signing key.
+    pub fn set_key_group(&mut self, servers: &[String]) {
+        self.key_group = servers.iter().map(|s| crate::servers::normalise(s)).collect();
+    }
+
+    /// Signing keys another connection of this device set up (a team tab in
+    /// the background), merged into this one's record and saved: the record
+    /// is one per install, and this client is the one that writes it. Only
+    /// the same device's. A key goes in where this record has none or has
+    /// dropped another; a drop goes in only over the key it dropped.
+    pub fn merge_device(&mut self, blob: &str) -> Effects {
+        let mut fx = Effects::new();
+        let Ok(d) = serde_json::from_str::<DeviceBlob>(blob) else { return fx };
+        if self.identity.as_ref().is_none_or(|me| me.id != d.id) {
+            return fx;
+        }
+        let pubkey = |v: &str| v.strip_prefix("dropped:").map(str::to_string)
+            .or_else(|| Master::restore(v).ok().map(|m| m.pubkey()));
+        let mut added = false;
+        for (srv, val) in d.masters {
+            let mine = self.masters.get(&srv).cloned();
+            let take = match (&mine, val.starts_with("dropped:")) {
+                (None, _) => true,
+                // A key this record dropped: only over that same key.
+                (Some(m), true) => !m.starts_with("dropped:") && pubkey(m) == pubkey(&val),
+                // A key: only over a drop of some other key.
+                (Some(m), false) => m.starts_with("dropped:") && pubkey(m) != pubkey(&val),
+            };
+            if take && mine.as_deref() != Some(val.as_str()) {
+                self.masters.insert(srv, val);
+                added = true;
+            }
+        }
+        if added {
+            self.save_device(&mut fx);
+        }
+        fx
+    }
+
     fn save_device(&self, fx: &mut Effects) {
         let Some(me) = &self.identity else { return };
         let blob =
@@ -451,6 +498,27 @@ impl Client {
 
     fn master(&self) -> Option<Master> {
         self.masters.get(&self.server).and_then(|h| Master::restore(h).ok())
+    }
+
+    /// The master key of another team at this server's address that the same
+    /// gliph account entered (`key_group`; an org's teams share one:
+    /// acme.gliph.sh/ops and /sales), optionally the one with this public
+    /// key. Never one from another address or another account, which would
+    /// tie two accounts together by a shared public key.
+    fn sibling_master(&self, want: Option<&str>) -> Option<(String, Master)> {
+        let here = origin_of(&self.server);
+        if !self.key_group.contains(&crate::servers::normalise(&self.server)) {
+            return None;
+        }
+        self.masters
+            .iter()
+            .filter(|(srv, _)| {
+                *srv != &self.server
+                    && origin_of(srv) == here
+                    && self.key_group.contains(&crate::servers::normalise(srv))
+            })
+            .filter_map(|(_, hex)| Master::restore(hex).ok().map(|m| (hex.clone(), m)))
+            .find(|(_, m)| want.is_none_or(|w| m.pubkey() == w))
     }
 
     fn save_session(&self, fx: &mut Effects) {
@@ -520,9 +588,11 @@ impl Client {
     pub fn adopt_server(&mut self, server: &str, token: &str, user_json: &str, cache_json: &str) -> Effects {
         let identity = self.identity.take();
         let masters = std::mem::take(&mut self.masters);
+        let key_group = std::mem::take(&mut self.key_group);
         *self = Client::new();
         self.identity = identity;
         self.masters = masters;
+        self.key_group = key_group;
         // An empty session and device blob are both a no-op inside restore, so
         // this loads the cache and nothing else.
         self.restore("", cache_json, "");
@@ -541,6 +611,7 @@ impl Client {
         let server = self.server.clone();
         let identity = self.identity.take();
         let mut masters = std::mem::take(&mut self.masters);
+        let key_group = std::mem::take(&mut self.key_group);
         *self = Client::new();
         // Where, but not who: the next sign-in should not have to retype the
         // server address.
@@ -554,6 +625,7 @@ impl Client {
             masters.remove(&self.server);
             self.identity = identity;
             self.masters = masters;
+            self.key_group = key_group;
             self.save_device(&mut fx);
         }
         fx.changed();
@@ -568,6 +640,7 @@ impl Client {
     pub fn connected(&mut self, platform: &str, now_ms: i64) -> Effects {
         let mut fx = Effects::new();
         self.now_ms = now_ms;
+        self.trust.self_signed = false;
         let rejoined = !self.online && !self.channels.is_empty();
         self.online = true;
         // A blip nobody was told about needs no "reconnected" either.
@@ -1359,8 +1432,10 @@ impl Client {
         self.trust.master = master_pub.clone();
 
         // A master we hold that the server no longer has was reset elsewhere.
-        if self.master().is_some_and(|m| m.pubkey() != master_pub) {
-            self.masters.remove(&self.server);
+        // Kept as "dropped:<public key>", so a copy of the record from another
+        // connection cannot bring the old key back (merge_device).
+        if let Some(m) = self.master().filter(|m| m.pubkey() != master_pub) {
+            self.masters.insert(self.server.clone(), format!("dropped:{}", m.pubkey()));
             self.save_device(fx);
         }
 
@@ -1371,7 +1446,9 @@ impl Client {
                 // The account's first device, or its first since this build:
                 // mint the master key and sign ourselves plus every device the
                 // account already trusted before signing existed.
-                let m = Master::generate();
+                // A team of an org this device already holds the key of uses
+                // that key, so one approval opens every team.
+                let m = self.sibling_master(None).map(|(_, m)| m).unwrap_or_else(Master::generate);
                 let mut sigs = BTreeMap::new();
                 sigs.insert(me.id.clone(), m.sign_device(&uid, &me.id, &me.pubkey()));
                 for d in devices.iter().filter(|d| d.legacy && d.id != me.id) {
@@ -1392,12 +1469,39 @@ impl Client {
         });
         self.trust.qr = if self.trust.signed { Vec::new() } else { approve_qr(&self.trust.code) };
 
+        // Approved on another team of the org: this device holds the key, so
+        // it signs itself here instead of asking to be approved again.
+        // Sent once a connection, and again on the next until the server says
+        // it is signed: a dropped connection must not leave it waiting.
+        if !self.trust.signed && !self.trust.self_signed && !uid.is_empty() {
+            let held = self.master().filter(|m| m.pubkey() == master_pub)
+                .map(|m| (m.secret_hex(), m))
+                .or_else(|| self.sibling_master(Some(&master_pub)));
+            if let Some((hex, m)) = held {
+                self.trust.self_signed = true;
+                let mut sigs = BTreeMap::new();
+                sigs.insert(me.id.clone(), m.sign_device(&uid, &me.id, &me.pubkey()));
+                fx.send(Frame::new("device.sign", json!({ "sigs": sigs })));
+                self.masters.insert(self.server.clone(), hex);
+                self.save_device(fx);
+                self.trust.told.insert(format!("me:{}", self.trust.code));
+            }
+        }
+
         if self.trust.signed && self.master().is_none() {
             // Approved by another device: it sealed the master key to us.
             let sealed = f.str("sealed_master");
             if let Ok(raw) = me.open_for(MASTER_INFO, &sealed) {
                 let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
                 if Master::restore(&hex).is_ok_and(|m| m.pubkey() == master_pub) {
+                    self.masters.insert(self.server.clone(), hex);
+                    self.save_device(fx);
+                }
+            }
+            // Signed itself here with an org sibling's key (perhaps on a
+            // connection that keeps nothing): that key is this team's too.
+            if self.master().is_none() {
+                if let Some((hex, _)) = self.sibling_master(Some(&master_pub)) {
                     self.masters.insert(self.server.clone(), hex);
                     self.save_device(fx);
                 }
@@ -2782,4 +2886,14 @@ pub struct RoomStrip {
     pub voice_count: usize,
     pub you_inside: bool,
     pub you_quiet: bool,
+}
+
+/// `https://acme.gliph.sh/ops` → `https://acme.gliph.sh`: the scheme and
+/// authority, which teams of one org share.
+fn origin_of(server: &str) -> &str {
+    let after = server.find("://").map(|i| i + 3).unwrap_or(0);
+    match server[after..].find('/') {
+        Some(i) => &server[..after + i],
+        None => server,
+    }
 }
