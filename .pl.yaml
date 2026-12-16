@@ -92,6 +92,15 @@ roles:
     secrets: [{ name: TURN_SECRET, as: env }]
     tmpfs: [{ path: /tmp, size: 16MiB }]
     resources: { cpu: 0.25, memory: 256MiB }
+# The install page for the iPhone app: it links to the public TestFlight group
+# (`pl app testflight`). Pushleft builds only Android, and Gliph has none, so
+# android is an upload app that never gets an APK. The desktop app ships on its
+# own (release.yml, bin/release-desktop).
+apps:
+  gliph:
+    branch: main
+    android:
+      upload: true
 # www → bare: a 301 at the edge, written as a Cloudflare rule by Pushleft.
 domain_redirects:
   - { from: www.gliph.sh, to: gliph.sh }

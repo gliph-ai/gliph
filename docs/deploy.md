@@ -89,6 +89,10 @@ bin/ota desktop    # a working-tree build into /Applications, no updater — for
 its own does not, and an unpinned desktop build opens on an empty server field.
 TestFlight is the other iOS route (`mobile/tools/testflight.sh`); use it when the
 phone is not on this network, and expect Apple's ~10 minutes of processing.
+To give someone the iPhone app, send a Pushleft install page:
+`pl --org gliph app share gliph --to <email>`. It opens the public TestFlight
+group (set with `pl --org gliph app testflight gliph <link>`). The app's
+Android entry in `.pl.yaml` is a placeholder: there is no Android build.
 
 By hand, if the runners are down: `pl up --production` from the repo root.
 
