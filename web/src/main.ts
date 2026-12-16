@@ -20,6 +20,8 @@ import { activeCustom, applyCustom } from "./themes";
 import { openMenu, type Item } from "./menu";
 import { ask } from "./ask";
 import { esc } from "./escape";
+import { renderInline } from "./format";
+import { isNearby } from "./mesh";
 import { initErrors, reportError } from "./errors";
 
 const app = document.getElementById("app")!;
@@ -698,7 +700,9 @@ function wireCards() {
 function wireStreamMenu() {
   app.querySelector<HTMLElement>("#stream")?.addEventListener("contextmenu", (e) => {
     const row = (e.target as HTMLElement).closest<HTMLElement>("[data-ev]");
-    if (!row || (e.target as HTMLElement).closest("a")) return;
+    // A name on the row has its own menu (wireNickMenu).
+    const who = (e.target as HTMLElement).closest<HTMLElement>("[data-who]");
+    if (!row || (e.target as HTMLElement).closest("a") || (who && who.dataset["who"] !== client.user?.nick)) return;
     const ev = client.visibleEvents().find((x) => x.id === row.dataset["ev"]);
     if (!ev?.text) return;
     e.preventDefault();
@@ -723,6 +727,8 @@ function wireNickMenu() {
     const el = (e.target as HTMLElement).closest<HTMLElement>("[data-who],[data-nick]");
     // A real link keeps the browser's own menu (open in new tab).
     if (!el || (e.target as HTMLElement).closest("a[href]")) return;
+    const nick = el.dataset["who"] ?? el.dataset["nick"] ?? "";
+    if (!nick || nick === client.user?.nick) return; // your own name: the line's menu
     e.preventDefault();
     personMenu(el, e.clientX, e.clientY);
   });
@@ -732,6 +738,7 @@ function wireNickMenu() {
     // Enter on a focused @mention does what its click does: open the DM.
     if (el?.dataset["nick"] && e.key === "Enter") { e.preventDefault(); return openDm(el.dataset["nick"]); }
     if (!el || !(e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey))) return;
+    if ((el.dataset["who"] ?? el.dataset["nick"]) === client.user?.nick) return; // the browser's own menu
     e.preventDefault();
     const r = el.getBoundingClientRect();
     personMenu(el, r.left, r.bottom);
@@ -741,15 +748,21 @@ function wireNickMenu() {
 function personMenu(el: HTMLElement, x: number, y: number) {
   const nick = el.dataset["who"] ?? el.dataset["nick"] ?? "";
   if (!nick || nick === client.user?.nick) return;
-  const items: Item[] = [
-    { label: nick, html: `<span class="acct"><b>${esc(nick)}</b></span>` },
-    { label: "message", run: () => openDm(nick) },
-    { label: "mention", run: () => mention(nick) },
-  ];
+  // A nearby peer is not a server account: /msg and /kick would reach whoever
+  // holds that nick on the server, so the menu offers only mention there.
+  const server = !client.solo && !isNearby(client.active);
+  const items: Item[] = [{ label: nick, html: `<span class="acct"><b>${esc(nick)}</b></span>` }];
+  if (server) items.push({ label: "message", run: () => openDm(nick) });
+  // Mention only where it works: the composer is on screen (not behind a blob)
+  // and the nick renders as a link to this same person.
+  const input = document.getElementById("input");
+  if (input?.offsetParent && renderInline(`@${nick}`).includes(`data-nick="${esc(nick)}"`)) {
+    items.push({ label: "mention", run: () => mention(nick) });
+  }
   // The core picks them: whois, and the op and admin commands on a nick
   // that the server lets this user run.
   const dangerous = new Set(["kick", "ban"]);
-  for (const cmd of client.personCommands(nick)) {
+  for (const cmd of server ? client.personCommands(nick) : []) {
     items.push({
       label: cmd.name,
       run: () => {
@@ -769,14 +782,19 @@ function mention(nick: string) {
   const input = document.getElementById("input") as HTMLInputElement | null;
   if (!input) return;
   const at = input.selectionStart ?? input.value.length;
+  const end = input.selectionEnd ?? at; // a selection is replaced
   const before = input.value.slice(0, at);
   const pad = before && !before.endsWith(" ") ? " " : "";
-  input.value = `${before}${pad}@${nick} ${input.value.slice(at)}`;
-  draft = input.value; // the composer repaints from draft
-  palette = []; // a suggestion list for the old text no longer applies
-  input.focus();
+  draft = `${before}${pad}@${nick} ${input.value.slice(end)}`;
+  palette = []; // suggestions for the old text no longer apply
+  sel = 0;
+  paint();
+  const fresh = document.getElementById("input") as HTMLInputElement | null;
+  if (!fresh) return;
+  fresh.value = draft;
+  fresh.focus();
   const caret = before.length + pad.length + nick.length + 2;
-  input.setSelectionRange(caret, caret);
+  fresh.setSelectionRange(caret, caret);
 }
 
 /** A quote is a link back to what it answers. The row is already in the DOM —
@@ -1058,6 +1076,11 @@ function closeAuthMenu() {
 // overlay on that screen, so it has its own listener rather than a branch in
 // the app-wide one, which never runs while there is no session.
 document.addEventListener("keydown", (e) => {
+  // Escape on the add-a-server screen goes back to the session behind it.
+  if (addingServer && e.key === "Escape") {
+    e.preventDefault();
+    return authMenu ? closeAuthMenu() : cancelAddServer();
+  }
   if (!authMenu || client.token || client.solo) return;
   // Typing closes it, navigating does not — e.key is a single character exactly
   // when the key produces text, so tab and the arrows can still reach the items.

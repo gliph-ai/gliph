@@ -639,10 +639,9 @@ export function renderAuth(
       ? row("defaultserver", icons.server(13), "use the standard server")
       : row("customserver", icons.server(13), "use a custom server"));
   }
-  if (adding) {
-    menu.length = 0; // none of the front doors apply: there is a session already
-    menu.push(row("canceladd", icons.back(13), "back to where you were"));
-  }
+  // Adding a server: none of the front doors apply, there is a session
+  // already. The way back is a plain button under the form, not a menu row.
+  if (adding) menu.length = 0;
   return `
   <div class="auth">
     <div class="panel">
@@ -662,18 +661,19 @@ export function renderAuth(
         <div class="splitwrap">
           <div class="split">
             <button class="go" type="submit">${mode === "login" ? "connect" : "join"}</button>
-            <button class="gocaret ${menuOpen ? "open" : ""}" type="button" data-act="authmenu"
+            ${menu.length ? `<button class="gocaret ${menuOpen ? "open" : ""}" type="button" data-act="authmenu"
               aria-haspopup="true" aria-expanded="${menuOpen}" aria-label="other ways to sign in"
-              title="other ways to sign in">${menuOpen ? "&#9650;" : "&#9660;"}</button>
+              title="other ways to sign in">${menuOpen ? "&#9650;" : "&#9660;"}</button>` : ""}
           </div>
-          ${menuOpen ? `<div class="authmenu">${menu.join("")}</div>` : ""}
+          ${menuOpen && menu.length ? `<div class="authmenu">${menu.join("")}</div>` : ""}
         </div>
       </form>
       ${err ? `<div class="err">${esc(err)}</div>` : ""}
-      ${meshSupported()
+      ${adding ? `<div class="alt"><button data-act="canceladd">cancel</button></div>` : ""}
+      ${!adding && meshSupported()
         ? `<div class="alt">or <button data-act="nearby">chat with people nearby</button></div>`
         : ""}
-      ${isTauri() ? "" : `<div class="alt quiet"><a href="${esc(downloadsURL(server))}" target="_blank" rel="noopener">get the Gliph Desktop App</a></div>`}
+      ${isTauri() || adding ? "" : `<div class="alt quiet"><a href="${esc(downloadsURL(server))}" target="_blank" rel="noopener">get the Gliph Desktop App</a></div>`}
     </div>
   </div>`;
 }

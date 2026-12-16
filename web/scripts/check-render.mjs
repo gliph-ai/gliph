@@ -55,6 +55,11 @@ check("@nick is a mention link, an email address is not", () => {
   assert.ok(!out.includes('data-nick="x'), out);
 });
 
+check("a mention links a nick with inner dots, not the full stop after it", () => {
+  const out = renderInline("ask @alice.dev.");
+  assert.ok(out.includes('data-nick="alice.dev"') && out.endsWith("</a>."), out);
+});
+
 // ---- escaping: the one that must never regress ----
 
 check("script tags in a message are inert", () => {
