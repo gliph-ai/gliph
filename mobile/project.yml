@@ -94,6 +94,10 @@ targets:
         CODE_SIGN_ENTITLEMENTS: Vision/Gliph.entitlements
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         TARGETED_DEVICE_FAMILY: "7"
+        # A layered icon (Vision/Assets.xcassets): the unicorn floats over
+        # its ground when you look at it. The iPhone's flat AppIcon is in the
+        # shared catalogue, so this one has its own name.
+        ASSETCATALOG_COMPILER_APPICON_NAME: VisionIcon
     preBuildScripts:
       - name: Build gliph-core
         script: |

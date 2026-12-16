@@ -85,6 +85,10 @@ pub struct EventRow<'a> {
     /// `<alice> what she said` when this event is a reply, "" otherwise.
     pub quote: String,
     pub highlight: bool,
+    /// Tags you by name (`@nick`), in a message or an action, and is not
+    /// yours. Narrower than `highlight`, which a highlight word also sets:
+    /// this is "said to you", for a client that shows it beside its author.
+    pub mention: bool,
 }
 
 pub fn snapshot_json(c: &Client) -> String {
@@ -134,7 +138,12 @@ pub fn events_json(c: &Client, cid: &str) -> String {
             let highlight = text
                 .as_deref()
                 .is_some_and(|t| ev.kind == "message" && c.is_highlight(t, &ev.actor));
-            EventRow { ev, text, quote, highlight }
+            let mention = text.as_deref().is_some_and(|t| {
+                matches!(ev.kind.as_str(), "message" | "action")
+                    && c.user.as_ref().is_some_and(|u| u.nick != ev.actor)
+                    && c.is_mention(t)
+            });
+            EventRow { ev, text, quote, highlight, mention }
         })
         .collect();
     serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into())
@@ -155,7 +164,7 @@ pub fn room_log_json(c: &Client, cid: &str, limit: u32) -> String {
                 }
                 None => (String::new(), None),
             };
-            EventRow { ev, text, quote, highlight: false }
+            EventRow { ev, text, quote, highlight: false, mention: false }
         })
         .collect();
     serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into())

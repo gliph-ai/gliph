@@ -204,6 +204,20 @@ type roomMsg struct {
 	Kind string `json:"kind"`
 }
 
+// handleLook keeps the character a person picked, so the member list carries
+// it to clients that never open the room. A look is digits and dots (eight
+// small numbers); anything else is dropped, not stored: it is shown to
+// everyone who shares a channel with this person.
+func (s *Server) handleLook(c *Conn, look string) {
+	if len(look) > roomMaxLook || strings.Trim(look, "0123456789.") != "" {
+		return
+	}
+	if err := s.St.SetLook(c.user.ID, look); err != nil {
+		return
+	}
+	s.pushPeers(c.user.ID)
+}
+
 // handleRoomFrame relays room.* traffic. Returns false if the frame is not one
 // of ours, so the main dispatcher can carry on.
 func (s *Server) handleRoomFrame(c *Conn, typ string, raw json.RawMessage) bool {

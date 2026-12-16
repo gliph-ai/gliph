@@ -692,22 +692,28 @@ func cmdAway(c *Ctx) error {
 	} else {
 		c.Notice("you are away: %s", c.Raw)
 	}
-	// One refresh per PERSON, not one per shared channel. /away changes a single
-	// field on a single user, and PushChannelState-per-channel re-sent the whole
-	// state frame to everyone in every room this user is in — so somebody in
-	// twenty channels of fifty people cost fifty thousand queries to say "brb".
-	// PushState now also returns early for anyone offline, which is most of them.
-	seen := map[string]bool{c.User.ID: true}
-	for _, ch := range c.Srv.userChannels(c.User.ID) {
-		for _, uid := range c.Srv.St.MemberIDs(ch.ID) {
-			if !seen[uid] {
-				seen[uid] = true
-				c.Srv.PushState(uid)
+	c.Srv.pushPeers(c.User.ID)
+	return nil
+}
+
+// pushPeers refreshes everyone who shares a channel with uid, and uid.
+//
+// One refresh per PERSON, not one per shared channel. /away changes a single
+// field on a single user, and PushChannelState-per-channel re-sent the whole
+// state frame to everyone in every room this user is in — so somebody in
+// twenty channels of fifty people cost fifty thousand queries to say "brb".
+// PushState also returns early for anyone offline, which is most of them.
+func (s *Server) pushPeers(uid string) {
+	seen := map[string]bool{uid: true}
+	for _, ch := range s.userChannels(uid) {
+		for _, peer := range s.St.MemberIDs(ch.ID) {
+			if !seen[peer] {
+				seen[peer] = true
+				s.PushState(peer)
 			}
 		}
 	}
-	c.Srv.PushState(c.User.ID)
-	return nil
+	s.PushState(uid)
 }
 
 func cmdWhois(c *Ctx) error {

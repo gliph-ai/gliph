@@ -116,7 +116,7 @@ struct VisionChannels: View {
                 openWindow(id: "person", value: PersonRef(host: host, userId: m.user_id, nick: m.nick, kind: m.kind))
             } label: {
                 HStack(spacing: 14) {
-                    VoxelFace(model: .of(store, seed: m.user_id, kind: m.kind), size: 48)
+                    VoxelFace(model: .of(store, seed: m.user_id, look: m.look, kind: m.kind), size: 48)
                         .opacity(m.online || m.kind == "agent" ? 1 : 0.45)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(m.nick).font(.title3.monospaced().weight(.semibold))

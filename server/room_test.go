@@ -86,6 +86,41 @@ func TestRoomCommandOpensOnlyTheAskingConnection(t *testing.T) {
 	}
 }
 
+func TestALookReachesTheMemberList(t *testing.T) {
+	s, ch, dc, rc := roomPair(t)
+	looks := func() map[string]string {
+		out := map[string]string{}
+		ms, _ := s.St.Members(ch.ID)
+		for _, m := range ms {
+			out[m.Nick] = m.Look
+		}
+		return out
+	}
+
+	s.handleFrame(dc, raw(t, map[string]any{"t": "look", "d": map[string]any{"look": "3.0.7.0.5.0.6.1"}}))
+	if got := looks(); got["dana"] != "3.0.7.0.5.0.6.1" || got["robin"] != "" {
+		t.Fatalf("looks = %v", got)
+	}
+	// Robin shares a channel with dana, so robin's clients hear of it.
+	state := 0
+	for _, f := range drain(rc) {
+		if f.T == "state" {
+			state++
+		}
+	}
+	if state != 1 {
+		t.Fatalf("robin got %d state frames, want 1", state)
+	}
+
+	// Not a look: nothing is stored, the old one stays.
+	for _, bad := range []string{"<b>", "1.2.3 ", strings.Repeat("1.", 40)} {
+		s.handleFrame(dc, raw(t, map[string]any{"t": "look", "d": map[string]any{"look": bad}}))
+	}
+	if got := looks()["dana"]; got != "3.0.7.0.5.0.6.1" {
+		t.Fatalf("a bad look was stored: %q", got)
+	}
+}
+
 func TestRoomJoinBroadcastsServerTruth(t *testing.T) {
 	s := testServer(t)
 	dana, _ := s.St.CreateUser("dana", "d@x.io", "hunter2hunter2", "member")

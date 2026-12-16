@@ -244,5 +244,11 @@
     "date": "2026-12-16",
     "title": "One gliph account for all your teams",
     "body": "Sign in once with your email, and every team you're in opens as a tab. You see a mention in another team straight away, and tapping it opens that team. Approve a new device once to use it in every team of your org."
+  },
+  {
+    "id": "r-room0-look-account",
+    "date": "2026-12-16",
+    "title": "One room0 character on every device",
+    "body": "Pick your character in room0 once. You get the same one on every device you sign in on. People in your channels see that character too."
   }
 ]

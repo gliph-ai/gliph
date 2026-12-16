@@ -38,13 +38,15 @@ type Lane = { id: string; title: string; notes: { id: string; title: string; bod
 // ---- per-viewer prefs (character, sound, played notes) ----
 
 const LS = "gliph.room0";
-type Prefs = { character: string | null; ambientMuted: boolean; playedVnotes: string[]; pos: { channel: string; room: string; x: number; z: number } | null };
+// `owner`: the account that picked `character`. The key is one per browser,
+// and a second account here must not inherit, or upload, the first one's look.
+type Prefs = { character: string | null; owner: string | null; ambientMuted: boolean; playedVnotes: string[]; pos: { channel: string; room: string; x: number; z: number } | null };
 const loadPrefs = (): Prefs => {
   try {
     const p = JSON.parse(localStorage.getItem(LS) ?? "{}");
-    return { character: p.character ?? null, ambientMuted: !!p.ambientMuted, playedVnotes: p.playedVnotes ?? [], pos: p.pos ?? null };
+    return { character: p.character ?? null, owner: p.owner ?? null, ambientMuted: !!p.ambientMuted, playedVnotes: p.playedVnotes ?? [], pos: p.pos ?? null };
   } catch {
-    return { character: null, ambientMuted: false, playedVnotes: [], pos: null };
+    return { character: null, owner: null, ambientMuted: false, playedVnotes: [], pos: null };
   }
 };
 const savePrefs = (p: Prefs) => {
@@ -90,6 +92,15 @@ export function openRoom(ctx: RoomCtx, channel: string) {
   const selfKey: string = user.id;
   const screenName: string = user.nick;
   const prefs = loadPrefs();
+  // The look lives on the account (protocol.md `look`), and the account's
+  // wins. What this browser saved counts only if this account saved it: then
+  // it is a pick the server never heard of, and is handed over.
+  const kept = ctx.members(channel).find((m) => m.user_id === selfKey)?.look ?? "";
+  if (kept) prefs.character = kept;
+  else if (prefs.owner !== selfKey) prefs.character = null;
+  else if (prefs.character) ctx.send({ t: "look", d: { look: prefs.character } });
+  prefs.owner = selfKey;
+  savePrefs(prefs);
   const playedSet = new Set(prefs.playedVnotes);
   // TURN-capable ICE from the server — the same coturn-backed /api/ice list
   // the p2p transfers use. Voice keeps its public-STUN fallback if this fails.
@@ -659,7 +670,9 @@ export function openRoom(ctx: RoomCtx, channel: string) {
     const cur = parseLook(prefs.character, hashString(`self:${screenName}`));
     const next = lookToString({ ...cur, ...patch });
     prefs.character = next;
+    prefs.owner = selfKey;
     savePrefs(prefs);
+    ctx.send({ t: "look", d: { look: next } });
     game.setLook(next);
     renderLookPanel();
   };

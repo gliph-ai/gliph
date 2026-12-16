@@ -18,10 +18,10 @@ struct VoxelModel: Decodable {
     private static var cache: [String: VoxelModel] = [:]
 
     @MainActor
-    static func of(_ store: Store, seed: String, kind: String) -> VoxelModel {
-        let key = kind + ":" + seed
+    static func of(_ store: Store, seed: String, look: String = "", kind: String) -> VoxelModel {
+        let key = kind + ":" + seed + ":" + look
         if let m = cache[key] { return m }
-        let m = (store.avatar(seed: seed, kind: kind).data(using: .utf8))
+        let m = (store.avatar(seed: seed, look: look, kind: kind).data(using: .utf8))
             .flatMap { try? JSONDecoder().decode(VoxelModel.self, from: $0) } ?? VoxelModel()
         cache[key] = m
         return m

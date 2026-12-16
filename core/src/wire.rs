@@ -91,6 +91,10 @@ pub struct Member {
     /// Has a device nobody approved yet. Peers seal it nothing; the UI flags it.
     #[serde(default)]
     pub unverified: bool,
+    /// The character they picked (room0's look string), "" for the default
+    /// `avatar::look` derives from `user_id`.
+    #[serde(default)]
+    pub look: String,
 }
 
 fn open() -> String {

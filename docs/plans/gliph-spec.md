@@ -346,9 +346,17 @@ window bars, ornaments. Same store and same core as the iPhone app
   - Accept: the character is derived from the user id with room0's own hash and look fields, so a person looks the same in room0 and here; an agent is a robot; the same input gives the same character on every client; the list row shows the face, the volume shows the whole body, which turns to the side you stand on. (`core/src/avatar.rs` and its tests; `mobile/Vision/Voxels.swift`)
 - [x] A DM shows as a bubble beside its person
   - Accept: an unread DM from a person in the room shows their last line beside their head and a `[n]` on their name tag; the bubble or the tag opens the last lines and a field to answer in; one button turns it into a full chat window. (`mobile/Vision/VisionPerson.swift`; a live DM from a second account raised the bubble in the simulator)
+- [x] A mention shows at the person who made it
+  - Accept: an unread channel line that tags you shows beside its author as a bubble that names the channel, with `[1]` on their name tag; a tap opens that channel's window; when a person has both an unread DM and a mention, the newer one shows. (`mobile/Vision/VisionPerson.swift` `mention(in:)`; an @mention in #dev from a second account raised the bubble in the simulator, 2026-12-16)
+- [x] A window of a team that is not on screen keeps its history
+  - Accept: the core holds one team at a time; a chat window of another team keeps the lines it last showed, with a "switch" bar where the composer was; a person of another team keeps their character, name and last bubble, and a tap switches to their team. A window restored after a relaunch into another team has nothing kept and shows the switch prompt. (`VisionChat.swift` `kept`, `VisionPerson.swift` `kept`; not yet driven with two teams in the simulator)
+- [x] A person's chosen look reaches every client
+  - Accept: a `look` frame keeps the character a person picked on their account; the member list carries it to everyone who shares a channel; a look that is not digits and dots, or over 48, is dropped; room0 on a new device starts from the account's look, and a device that picked before this hands its own over; the Vision Pro character changes when the look does. (`server/room_test.go` `TestALookReachesTheMemberList`, `docs/protocol.md` `look`, `web/src/room/room.ts`; a look sent by a second account redrew that person live in the simulator)
+- [x] Windows land beside their own kind, the icon is layered, text grows
+  - Accept: the next chat opens beyond the last chat and the next person beyond the last person; the app icon is a two-layer image stack; type follows the reader's text size with no cap. (`VisionApp.swift` `beside`, `mobile/Vision/Assets.xcassets`, `Theme.swift` `scaled`; a signed `generic/platform=visionOS` build succeeds)
 - [ ] It runs on a headset
-  - Accept: a signed device build with a visionOS app icon, typing and sending by keyboard and dictation, direct file transfer (the WebRTC package has no visionOS slice; `mobile/Vision/NoP2P.swift` stands in), and a TestFlight build.
-- [ ] A window of a team that is not on screen keeps its history
-  - Accept: the core holds one team at a time, so a chat window or a person of another team shows a "switch" prompt today; it should keep its lines, its unread mark and its bubble.
-- [ ] A person's chosen look reaches every client
-  - Accept: the look a person picks in room0 is known outside the room (today only room0 presence carries it), so their character here matches what they chose and not only the default from their id.
+  - Accept: the signed build installed on a headset; typing and sending by keyboard and dictation; a TestFlight build (the app record needs the visionOS platform added at App Store Connect first).
+- [ ] Direct file transfer
+  - Accept: the WebRTC package (159.0.0 checked 2026-12-16) ships iOS and macOS slices only; `mobile/Vision/NoP2P.swift` stands in until a visionOS build of it exists. Files sent through the server work.
+- [ ] People walk
+  - Accept: a character stands and turns to you. Walking belongs to room0 as an immersive space, with room0's own movement and presence.

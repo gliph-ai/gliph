@@ -50,13 +50,16 @@ struct Member: Decodable, Hashable, Identifiable {
     var online = false
     /// Has a device no other device of the account approved yet.
     var unverified = false
+    /// The character they picked (protocol.md `look`), "" for the default.
+    var look = ""
 
-    enum K: String, CodingKey { case user_id, nick, role, away, kind, online, unverified }
+    enum K: String, CodingKey { case user_id, nick, role, away, kind, online, unverified, look }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: K.self)
         user_id = c.or(.user_id, ""); nick = c.or(.nick, "")
         role = c.or(.role, "member"); away = c.opt(.away); kind = c.or(.kind, "user")
         online = c.or(.online, false); unverified = c.or(.unverified, false)
+        look = c.or(.look, "")
     }
 
     var id: String { user_id.isEmpty ? nick : user_id }
@@ -197,10 +200,12 @@ struct EventRow: Decodable, Hashable, Identifiable {
     /// lifts it off the body so no frontend parses one — see core/src/wire.rs.
     var quote = ""
     var highlight = false
+    /// Tags you by name, in a message or an action (core/src/api.rs).
+    var mention = false
     var meta: [String: AnyCodable]?
 
     enum K: String, CodingKey {
-        case seq, id, channel, kind, actor, ts, body, enc, epoch, text, quote, highlight, meta
+        case seq, id, channel, kind, actor, ts, body, enc, epoch, text, quote, highlight, mention, meta
     }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: K.self)
@@ -208,7 +213,7 @@ struct EventRow: Decodable, Hashable, Identifiable {
         kind = c.or(.kind, "message"); actor = c.or(.actor, ""); ts = c.or(.ts, "")
         body = c.or(.body, ""); enc = c.or(.enc, false); epoch = c.or(.epoch, 0)
         text = c.opt(.text); quote = c.or(.quote, "")
-        highlight = c.or(.highlight, false); meta = c.opt(.meta)
+        highlight = c.or(.highlight, false); mention = c.or(.mention, false); meta = c.opt(.meta)
     }
 
     var pending: Bool { meta?["pending"]?.bool ?? false }

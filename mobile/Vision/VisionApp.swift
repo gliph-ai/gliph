@@ -65,8 +65,12 @@ struct GliphVisionApp: App {
         #if DEBUG
         if ProcessInfo.processInfo.environment["GLIPH_DEMO_FRONT"] != nil { return WindowPlacement(.none) }
         #endif
-        guard let list = context.windows.first(where: { $0.id == "channels" }) else { return WindowPlacement(.none) }
-        return WindowPlacement(side == .leading ? .leading(list) : .trailing(list))
+        // Outwards from the list: the next chat goes beyond the last chat, the
+        // next person beyond the last person, so nothing lands on its twin.
+        let own = side == .leading ? "person" : "chat"
+        guard let by = context.windows.last(where: { $0.id == own })
+                ?? context.windows.first(where: { $0.id == "channels" }) else { return WindowPlacement(.none) }
+        return WindowPlacement(side == .leading ? .leading(by) : .trailing(by))
     }
 }
 

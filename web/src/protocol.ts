@@ -29,6 +29,8 @@ export type Member = {
   kind: "user" | "agent" | "bot";
   /** has a device no other device of the account approved: it reads nothing encrypted */
   unverified?: boolean;
+  /** the room0 character they picked; absent for the default derived from user_id */
+  look?: string;
 };
 
 export type ChannelView = {

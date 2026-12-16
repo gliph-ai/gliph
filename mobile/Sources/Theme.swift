@@ -94,7 +94,14 @@ enum Face {
     /// ponytail: capped at 1.6x, because the chrome bars are fixed-height rows
     /// of monospace; past that they clip. Lift the cap when the bars wrap.
     private static func scaled(_ size: CGFloat) -> CGFloat {
-        min(UIFontMetrics(forTextStyle: .body).scaledValue(for: size * room), size * room * 1.6)
+        let wanted = UIFontMetrics(forTextStyle: .body).scaledValue(for: size * room)
+        // No cap on Apple Vision Pro: its bars are the system's and grow, and
+        // a window there can be made as large as the text needs.
+        #if os(visionOS)
+        return wanted
+        #else
+        return min(wanted, size * room * 1.6)
+        #endif
     }
     /// The screen, where there is one. Apple Vision Pro has windows and no
     /// screen, so an image there is sized as for a large phone.

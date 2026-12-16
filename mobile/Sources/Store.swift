@@ -305,8 +305,8 @@ final class Store: ObservableObject {
         refresh()
     }
     /// A person's voxel character (core/src/avatar.rs), as JSON.
-    func avatar(seed: String, kind: String) -> String {
-        core.avatar(seed: seed, look: "", kind: kind)
+    func avatar(seed: String, look: String, kind: String) -> String {
+        core.avatar(seed: seed, look: look, kind: kind)
     }
 
     /// What a long-press on a person offers beyond Message: whois and the op

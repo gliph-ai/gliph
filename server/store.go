@@ -106,6 +106,9 @@ func OpenStore(path string) (*Store, error) {
 		// 1 for an account single sign-on created (sso.go). Only those are
 		// ever signed in to by an asserted email.
 		`ALTER TABLE users ADD COLUMN sso INTEGER NOT NULL DEFAULT 0`,
+		// The room0 look a person picked (room.go). Empty: clients derive
+		// the default from the user id.
+		`ALTER TABLE users ADD COLUMN look TEXT NOT NULL DEFAULT ''`,
 		// One sign-on account per address, whatever its case: the address is
 		// what single sign-on opens, so two would make the pick luck.
 		`CREATE UNIQUE INDEX IF NOT EXISTS users_sso_email ON users (LOWER(TRIM(email))) WHERE sso = 1`,
@@ -652,10 +655,20 @@ type Member struct {
 	// Has a device no other device of the account approved. Peers seal it
 	// nothing, and every client flags it in the member list.
 	Unverified bool `json:"unverified,omitempty"`
+	// The look they picked for their character, "" for the default a client
+	// derives from UserID. In the member list so a client that never opens
+	// room0 draws the same person.
+	Look string `json:"look,omitempty"`
+}
+
+// SetLook stores the character a person picked. The caller has checked it.
+func (s *Store) SetLook(uid, look string) error {
+	_, err := s.db.Exec(`UPDATE users SET look=? WHERE id=?`, look, uid)
+	return err
 }
 
 func (s *Store) Members(cid string) ([]Member, error) {
-	rows, err := s.db.Query(`SELECT u.id,u.nick,m.role,u.away,
+	rows, err := s.db.Query(`SELECT u.id,u.nick,m.role,u.away,u.look,
 	  EXISTS(SELECT 1 FROM devices d WHERE d.user_id=u.id AND d.sig='') FROM members m
 	  JOIN users u ON u.id=m.user_id WHERE m.channel_id=?
 	  ORDER BY CASE m.role WHEN 'op' THEN 0 WHEN 'voice' THEN 1 ELSE 2 END, u.nick`, cid)
@@ -666,7 +679,7 @@ func (s *Store) Members(cid string) ([]Member, error) {
 	out := []Member{}
 	for rows.Next() {
 		var m Member
-		if err := rows.Scan(&m.UserID, &m.Nick, &m.Role, &m.Away, &m.Unverified); err != nil {
+		if err := rows.Scan(&m.UserID, &m.Nick, &m.Role, &m.Away, &m.Look, &m.Unverified); err != nil {
 			return nil, err
 		}
 		m.Kind = "user"

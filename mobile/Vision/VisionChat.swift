@@ -18,6 +18,10 @@ struct VisionChat: View {
     /// The line this window is answering. Here and not in the core, which
     /// holds one reply for one channel: two windows can each be mid-answer.
     @State private var reply = ""
+    /// The channel and its lines as last seen, for when another team is on
+    /// screen: the core holds one team at a time, and a window you placed
+    /// keeps what it was showing.
+    @State private var kept: (channel: Channel, rows: [EventRow])?
     @FocusState private var typing: Bool
     /// The channels that have a window, so a question the core asks is shown
     /// by the window it was asked from (Dialogs).
@@ -29,38 +33,59 @@ struct VisionChat: View {
     }
 
     var body: some View {
-        if let c = channel {
+        let live = channel != nil
+        if let c = channel ?? kept?.channel {
             // ponytail: decoded on every store change, once per open window.
             // Cache per channel sequence if a dozen windows make it show.
-            let rows = store.rows(in: c.id)
+            let rows = live ? store.rows(in: c.id) : kept?.rows ?? []
             VStack(spacing: 0) {
-                header(c)
+                header(c, live: live)
                 Divider()
                 // The core's notices are the active channel's: the window a
                 // command was typed in, and no other.
-                StreamView(rows: rows, notices: store.snap.active == c.id ? store.snap.notices : [],
-                           system: store.snap.system,
-                           online: store.snap.online, solo: store.snap.solo, nearby: false,
-                           me: store.snap.user?.id ?? "", channel: c.id,
-                           onMention: { bring($0) },
-                           onFile: { store.saveFile(id: $0, name: $1) },
-                           onReply: { reply = $0; typing = true },
+                StreamView(rows: rows, notices: live && store.snap.active == c.id ? store.snap.notices : [],
+                           system: live ? store.snap.system : [],
+                           online: !live || store.snap.online, solo: live && store.snap.solo, nearby: false,
+                           me: live ? store.snap.user?.id ?? "" : "", channel: c.id,
+                           onMention: { if live { bring($0) } },
+                           onFile: { if live { store.saveFile(id: $0, name: $1) } },
+                           onReply: { if live { reply = $0; typing = true } },
                            onDismissSystem: { store.dismissSystem($0) })
             }
-            .safeAreaInset(edge: .bottom) { composer(c, answering: rows.first { $0.id == reply }) }
-            .modifier(Dialogs(on: store.snap.active == c.id))
+            .safeAreaInset(edge: .bottom) {
+                if live { composer(c, answering: rows.first { $0.id == reply }) } else { away }
+            }
+            .modifier(Dialogs(on: live && store.snap.active == c.id))
             .onAppear { Self.open.insert(c.id) }
             .onDisappear { Self.open.remove(c.id) }
             // Read is "in front of you": a window in the background, or one
             // of another team, marks nothing.
-            .onChange(of: rows.last?.id, initial: true) { _, _ in if phase == .active { store.read(c.id) } }
-            .onChange(of: phase) { _, new in if new == .active { store.read(c.id) } }
+            .onChange(of: rows.last?.id, initial: true) { _, _ in
+                guard live else { return }
+                kept = (c, rows)
+                if phase == .active { store.read(c.id) }
+            }
+            .onChange(of: phase) { _, new in if live, new == .active { store.read(c.id) } }
         } else {
             elsewhere
         }
     }
 
-    private func header(_ c: Channel) -> some View {
+    /// Where the composer was, while this window's team is not on screen.
+    private var away: some View {
+        let team = store.servers.list.first { $0.host == ref.host }
+        let name = team.map { $0.name.isEmpty ? $0.shortHost : $0.name }
+        return HStack(spacing: 14) {
+            Text(name.map { "\($0) is not on screen. New lines show when you switch to it." }
+                 ?? "You are signed out of this window's team.")
+                .font(.callout).foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            if let name { Button("Switch to \(name)") { store.switchTo(ref.host) } }
+        }
+        .padding(.horizontal, 24).padding(.vertical, 18)
+    }
+
+    private func header(_ c: Channel, live: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 14) {
             Text(c.is_dm ? c.name : "#\(c.name)").font(.title.monospaced().weight(.bold))
             if !c.is_dm {
@@ -69,7 +94,7 @@ struct VisionChat: View {
             }
             Text(c.topic).font(.title3).foregroundStyle(.secondary).lineLimit(2)
             Spacer(minLength: 0)
-            if !c.is_dm {
+            if !c.is_dm, live {
                 Menu {
                     ForEach(c.members) { m in
                         Button("\(m.nick) · \(m.status)") {

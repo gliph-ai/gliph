@@ -445,6 +445,13 @@ func (s *Server) handleFrame(c *Conn, raw []byte) {
 		json.Unmarshal(f.D, &d)
 		s.handleRead(c, d.Marks)
 
+	case "look":
+		var d struct {
+			Look string `json:"look"`
+		}
+		json.Unmarshal(f.D, &d)
+		s.handleLook(c, d.Look)
+
 	case "message.send":
 		var d struct {
 			Channel string `json:"channel"`

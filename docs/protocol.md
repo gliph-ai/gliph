@@ -33,6 +33,10 @@ can say which build they are on. Platforms: `web`, `desktop`, `ios`.
 there. The client shows the first-run tour on it: a MOTD-styled card in
 `#general` that teaches `/`, kept until it is dismissed and never shown again.
 
+A member's `look` is the room0 character that person picked (the `look` frame
+below); it is absent until they pick one, and a client then derives the
+default from `user_id`.
+
 `history` is the channel's history policy, fixed at creation
 (`/create #name [open|sealed]`): `open` lets a newcomer read what was said
 before they joined, `sealed` starts them at their join. Missing means `open`. A
@@ -70,6 +74,7 @@ joins a channel), the server pushes `commands` again to every affected client.
 |---|---|---|
 | `sync` | `{"cursors":{"c_1":400}}` | catch-up; server replies with `events` batches then streams live |
 | `read` | `{"marks":{"c_1":412}}` | how far the user has read. Sent on connect for anything read offline, and whenever a channel is read. Forward only: the server keeps the highest mark it has seen and ignores anything lower, so devices reconcile without ordering. A mark past the channel's newest `seq` is clamped to it, and marks for channels you are not in are dropped |
+| `look` | `{"look":"3.0.7.0.5.0.6.1"}` | the character this person picked, kept on their account and sent to everyone who shares a channel with them as `look` on the member. Digits and dots, at most 48; anything else is dropped. `""` goes back to the default a client derives from the user id |
 | `message.send` | `{"channel":"c_1","body":"text","nonce":"...","reply_to":"e_...","room":"office","quiet":false}` | `nonce` dedupes offline queue replays; `reply_to` is optional, see Replies; `room` and `quiet` are set when the line was said inside room0, see Room |
 | `command.run` | `{"channel":"c_1","name":"invite","args":"robin"}` | raw arg string; server parses per manifest |
 | `ping` | `{}` | |

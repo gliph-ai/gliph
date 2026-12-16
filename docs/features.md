@@ -74,7 +74,9 @@ unless listed here.
 | slash commands, replies, mentions, files in the stream | ✓ | the iPhone's `StreamView` |
 | direct file transfer, nearby | — | no WebRTC slice for visionOS; Wi-Fi Aware is iPhone only |
 | settings, themes | — | the theme is fixed: the system's ink on glass |
-| windows of a team that is not on screen | partial | they show a switch prompt |
+| a channel mention shows at its author | ✓ | a bubble that names the channel |
+| a person's room0 look (`look` on the member) | ✓ | web sets it in room0; iPhone and Android draw no characters |
+| windows of a team that is not on screen | ✓ | they keep what they last showed; a bar switches team |
 | room0 | — | the immersive space is kept for it |
 
 ## Nearby parity

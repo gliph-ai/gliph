@@ -1463,6 +1463,24 @@ fn reading_tells_the_server_where_you_got_to() {
     assert_eq!(marks[0]["d"]["marks"]["c_1"], 11, "and it names where we got to");
 }
 
+/// "Said to you" is a tag by name, in a line or an action, from someone else.
+/// A highlight word is not one.
+#[test]
+fn a_mention_is_a_tag_by_name_and_nothing_wider() {
+    let mut c = seated();
+    c.handle_frame(&event(11, "robin", "@waseem look at this").to_string(), NOW);
+    let mut act = event(12, "robin", "waves at @waseem");
+    act["d"]["kind"] = json!("action");
+    c.handle_frame(&act.to_string(), NOW);
+    c.handle_frame(&event(13, "robin", "waseem is late").to_string(), NOW);
+    c.handle_frame(&event(14, "waseem", "@waseem note to self").to_string(), NOW);
+
+    let rows: Vec<Value> = serde_json::from_str(&gliph_core::api::events_json(&c, "c_1")).unwrap();
+    let said: Vec<&str> =
+        rows.iter().filter(|r| r["mention"] == true).map(|r| r["id"].as_str().unwrap()).collect();
+    assert_eq!(said, ["e_11", "e_12"]);
+}
+
 /// Several windows on screen: reading one of them is not selecting it.
 #[test]
 fn reading_another_window_leaves_the_active_one_alone() {
