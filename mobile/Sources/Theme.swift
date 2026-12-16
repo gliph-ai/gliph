@@ -94,8 +94,24 @@ enum Face {
     /// ponytail: capped at 1.6x, because the chrome bars are fixed-height rows
     /// of monospace; past that they clip. Lift the cap when the bars wrap.
     private static func scaled(_ size: CGFloat) -> CGFloat {
-        min(UIFontMetrics(forTextStyle: .body).scaledValue(for: size), size * 1.6)
+        min(UIFontMetrics(forTextStyle: .body).scaledValue(for: size * room), size * room * 1.6)
     }
+    /// The screen, where there is one. Apple Vision Pro has windows and no
+    /// screen, so an image there is sized as for a large phone.
+    static var screen: CGRect {
+        #if os(visionOS)
+        CGRect(x: 0, y: 0, width: 520, height: 900)
+        #else
+        UIScreen.main.bounds
+        #endif
+    }
+    /// A window in a room is read from further away than a phone in a hand:
+    /// the stream's 13pt becomes the system's body size there.
+    #if os(visionOS)
+    private static let room: CGFloat = 1.35
+    #else
+    private static let room: CGFloat = 1
+    #endif
 }
 
 private struct ThemeKey: EnvironmentKey {

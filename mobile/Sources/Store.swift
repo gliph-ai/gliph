@@ -12,7 +12,9 @@
 import Foundation
 import SwiftUI
 import UserNotifications
+#if canImport(WebRTC)
 import WebRTC
+#endif
 
 @MainActor
 final class Store: ObservableObject {
@@ -32,6 +34,9 @@ final class Store: ObservableObject {
     /// The chat is the root screen (the rail is a drawer over it), so while the
     /// app is in front the active channel is being looked at.
     var foreground = true
+    /// The channel a notification tap asked for. The phone shows the active
+    /// channel anyway; a client with a window per channel opens one for it.
+    @Published var notified: String?
     @Published var theme: Theme = .creme {
         didSet { UserDefaults.standard.set(theme.name, forKey: "gliph.theme") }
     }
@@ -251,6 +256,7 @@ final class Store: ObservableObject {
             if Date() > until { pendingOpen = nil }
             else if snap.channels.contains(where: { $0.id == cid }) {
                 pendingOpen = nil
+                notified = cid
                 setActive(cid)
             }
         }
@@ -271,6 +277,37 @@ final class Store: ObservableObject {
         submit("/msg \(nick)")
     }
     func setActive(_ cid: String) { run(core.setActive(cid: cid)) }
+
+    // MARK: - several channels on screen (Apple Vision Pro)
+
+    /// Any channel's lines. `rows` is the active channel's; a client that
+    /// shows several windows reads each one's here.
+    func rows(in cid: String) -> [EventRow] {
+        decode([EventRow].self, from: core.events(cid: cid), or: [])
+    }
+    /// Run a line in a channel that may not be the active one. The core
+    /// holds one pending reply, for the active channel; a window holds its
+    /// own and aims it here, at the moment it sends.
+    func submit(_ text: String, in cid: String, replyTo: String = "") {
+        if snap.active != cid { setActive(cid) }
+        // Always, an empty one too: that clears a reply the core still holds
+        // from an earlier line, which the next message would otherwise quote.
+        setReply(replyTo)
+        submit(text)
+    }
+    /// The reader has this channel in front of them. With `foreground` off,
+    /// nothing is marked read until a window says so.
+    func read(_ cid: String) {
+        guard channel(cid)?.unread ?? 0 > 0 else { return }
+        // Not setActive: reading a window is not selecting it, and selecting
+        // would drop the reply being written in another one.
+        run(core.markChannelRead(cid: cid))
+        refresh()
+    }
+    /// A person's voxel character (core/src/avatar.rs), as JSON.
+    func avatar(seed: String, kind: String) -> String {
+        core.avatar(seed: seed, look: "", kind: kind)
+    }
 
     /// What a long-press on a person offers beyond Message: whois and the op
     /// commands this user may run on them here. The core picks them.
@@ -963,7 +1000,10 @@ final class Store: ObservableObject {
     /// `server`: the team the alert came from, when it was not the one on screen.
     func openFromNotification(_ channel: String, server: String = "") {
         guard !server.isEmpty, server != core.activeServer(),
-              servers.list.contains(where: { $0.host == server }) else { return setActive(channel) }
+              servers.list.contains(where: { $0.host == server }) else {
+            notified = channel
+            return setActive(channel)
+        }
         pendingOpen = (channel, Date().addingTimeInterval(15))
         switchTo(server)
     }

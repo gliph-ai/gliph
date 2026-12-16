@@ -59,6 +59,24 @@ equivalent (a phone keyboard has no ↑ key), `—` means still to do.
 How to read `partial`: IRC colour codes are stripped on both phones; iOS draws
 links as plain text, Android makes them tappable; neither draws link cards. Track new gaps here rather than in chat.
 
+## Apple Vision Pro
+
+A fourth client, not a column yet: `mobile/Vision/` (target `GliphVision`) runs
+in the simulator and has not been on a headset (spec F21). It shares the
+iPhone's store, core and stream, so a row marked ✓ for iOS reads the same there
+unless listed here.
+
+| | Vision Pro | note |
+|---|---|---|
+| channel list, a tab per team | ✓ | its own window |
+| a chat per window, several at once | ✓ | each marks its own read |
+| a person in the room, as a voxel character | ✓ | a volume; the DM is a bubble beside them |
+| slash commands, replies, mentions, files in the stream | ✓ | the iPhone's `StreamView` |
+| direct file transfer, nearby | — | no WebRTC slice for visionOS; Wi-Fi Aware is iPhone only |
+| settings, themes | — | the theme is fixed: the system's ink on glass |
+| windows of a team that is not on screen | partial | they show a switch prompt |
+| room0 | — | the immersive space is kept for it |
+
 ## Nearby parity
 
 Nearby (F9) is the second lane: no server, no account, one Wi-Fi hop, and it

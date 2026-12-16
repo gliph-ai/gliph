@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- An @-mention is delivered as a time-sensitive notification (Store.notify);
+	     without this key iOS quietly downgrades it to an ordinary one. -->
+	<key>com.apple.developer.usernotifications.time-sensitive</key>
+	<true/>
+	<!-- The APNs token (Push.swift). Without this key registerForRemoteNotifications
+	     fails quietly and the server never learns the phone exists. Xcode swaps
+	     "development" for "production" in an App Store archive. -->
+	<key>aps-environment</key>
+	<string>development</string>
+</dict>
+</plist>

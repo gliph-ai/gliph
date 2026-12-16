@@ -2508,6 +2508,16 @@ impl Client {
         fx
     }
 
+    /// The host says this channel is on a focused screen, whichever one is
+    /// active: a client with several windows open (Apple Vision Pro) reads
+    /// more than one at a time, and reading must not move the selection or
+    /// drop the reply aimed at a line in the active one.
+    pub fn mark_channel_read(&mut self, cid: &str) -> Effects {
+        let mut fx = Effects::new();
+        self.mark_read(cid, &mut fx);
+        fx
+    }
+
     /// The only writer of the read mark. One writer is the whole design: the
     /// recount is local and exact, so there is no optimistic second path to
     /// race with it. Keep it that way — a second writer is how this counter

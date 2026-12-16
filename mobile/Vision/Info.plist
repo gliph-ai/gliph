@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Gliph</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Gliph</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>NSHumanReadableCopyright</key>
+	<string>Copyright (c) 2026 Kunba Labs B.V.</string>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<!-- gliph://approve/<code>: a new device's QR code, opened from the Camera. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>chat.gliph.mobile</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>gliph</string>
+			</array>
+		</dict>
+	</array>
+	<key>UIApplicationSupportsIndirectInputEvents</key>
+	<true/>
+
+	<!-- The server a shipped build talks to. The app has no page origin to fall
+	     back on, so without this it opens on an empty field; the build scripts
+	     set GLIPH_SERVER. Triple-tap the logo on the sign-in screen to override
+	     it without a rebuild. -->
+	<key>GliphServer</key>
+	<string>$(GLIPH_SERVER)</string>
+
+	<!-- Nearby mesh (spec F9): Bonjour discovery on the local network. Without
+	     both of these iOS silently returns no browse results. -->
+
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Gliph finds people nearby on this network so you can chat with no server and no internet.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_gliph._tcp</string>
+	</array>
+
+
+	<!-- The push carries no content, so the app has to wake and go and look. -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+	</array>
+
+	<!-- A file received over a nearby transfer lands in Documents. These two
+	     keys are what make that folder visible in the Files app, so a received
+	     file is one the user can actually reach. -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+	<!-- Every channel, DM and person is a window of its own. -->
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<true/>
+	</dict>
+</dict>
+</plist>

@@ -330,3 +330,25 @@ One gliph account signs in to every team it is in. See `docs/control.md`.
   - Accept: a device approved in one team signs itself into the account's other teams without a second approval. (`core/tests/client_behaviour.rs` `a_device_approved_on_one_team_of_an_org_signs_itself_on_the_others`, `a_team_that_moved_address_keeps_its_key`; `server/trust_test.go` `TestADeviceHoldingTheKeySignsItself`)
 - [x] gliph.sh's team moves into an org
   - Accept: the control plane runs on Pushleft; the web role runs `-shard`; today's data is the first team of the org, at its path, with nothing lost; a second team sits next to it. An app that saved gliph.sh signs in again: gliph.sh is the landing page and account sign-in, not an alias of the team (decided 2026-12-16). (`server/shard.go` `AdoptSolo`; on prod 2026-12-16: root.gliph.sh/tuli kept its 7 users, 267 events and 3 uploads, root.gliph.sh/lalaaji next to it, one account signed in to both in a browser)
+
+## F21. Apple Vision Pro
+
+A native client for a room instead of a screen (decided 2026-12-16): the
+channel list, every chat and every person you bring in are separate things you
+place yourself. The stream stays the IRC one (monospace, `[hh:mm]`, `<nick>`,
+`***` joins); everything around it is the system's: glass, a tab per team,
+window bars, ornaments. Same store and same core as the iPhone app
+(`mobile/Vision/`, target `GliphVision`). An immersive space is kept for room0.
+
+- [x] The channel list, each chat and each person is its own window
+  - Accept: the list is one window with a tab per team; a channel or DM opens in a window beside it, several at once; a person opens as a volume on the other side; each window marks its own channel read without moving the selection or dropping a reply being written in another (`core/tests/client_behaviour.rs` `reading_another_window_leaves_the_active_one_alone`); a notification tap opens that chat's window; a draft stays with its window. (`mobile/Vision/VisionApp.swift`, `VisionChannels.swift`, `VisionChat.swift`; driven in the Apple Vision Pro simulator against a local server, 2026-12-16)
+- [x] Every person has a voxel character
+  - Accept: the character is derived from the user id with room0's own hash and look fields, so a person looks the same in room0 and here; an agent is a robot; the same input gives the same character on every client; the list row shows the face, the volume shows the whole body, which turns to the side you stand on. (`core/src/avatar.rs` and its tests; `mobile/Vision/Voxels.swift`)
+- [x] A DM shows as a bubble beside its person
+  - Accept: an unread DM from a person in the room shows their last line beside their head and a `[n]` on their name tag; the bubble or the tag opens the last lines and a field to answer in; one button turns it into a full chat window. (`mobile/Vision/VisionPerson.swift`; a live DM from a second account raised the bubble in the simulator)
+- [ ] It runs on a headset
+  - Accept: a signed device build with a visionOS app icon, typing and sending by keyboard and dictation, direct file transfer (the WebRTC package has no visionOS slice; `mobile/Vision/NoP2P.swift` stands in), and a TestFlight build.
+- [ ] A window of a team that is not on screen keeps its history
+  - Accept: the core holds one team at a time, so a chat window or a person of another team shows a "switch" prompt today; it should keep its lines, its unread mark and its bubble.
+- [ ] A person's chosen look reaches every client
+  - Accept: the look a person picks in room0 is known outside the room (today only room0 presence carries it), so their character here matches what they chose and not only the default from their id.

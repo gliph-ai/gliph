@@ -30,6 +30,10 @@ enum Push {
     @MainActor
     static func register(_ store: Store) async {
         guard !store.token.isEmpty else { return }
+        #if DEBUG
+        // A demo run in the simulator (Vision/VisionApp.swift): no system dialog.
+        if ProcessInfo.processInfo.environment["GLIPH_DEMO_LOGIN"] != nil { return }
+        #endif
         let centre = UNUserNotificationCenter.current()
         let granted = (try? await centre.requestAuthorization(options: [.alert, .badge, .sound]))
             ?? false

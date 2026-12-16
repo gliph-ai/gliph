@@ -7,6 +7,7 @@ options:
   bundleIdPrefix: chat.gliph
   deploymentTarget:
     iOS: "16.0"
+    visionOS: "26.0"
   createIntermediateGroups: true
 
 # WebRTC for DM transfers (P2P.swift): the browser's own stack, built for iOS,
@@ -60,6 +61,41 @@ targets:
       - name: Build gliph-core
         # The Rust core and its Swift bindings are build artifacts, so Xcode
         # makes them rather than trusting a checked-in copy to be current.
+        script: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          "$SRCROOT/tools/build-core.sh"
+        basedOnDependencyAnalysis: false
+
+  # Gliph for Apple Vision Pro (Vision/): the same store and core, with every
+  # channel, DM and person in a window of its own. WebRTC ships no visionOS
+  # slice, so direct DM transfers stay off there (Vision/NoP2P.swift).
+  GliphVision:
+    type: application
+    platform: visionOS
+    sources:
+      - path: Sources
+        excludes:
+          - P2P.swift
+      - path: Vision
+        excludes:
+          - Info.plist
+          - Gliph.entitlements
+      - path: Resources/Assets.xcassets
+      - path: Generated/gliph_core.swift
+        optional: true
+    dependencies:
+      - framework: GliphCore.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_NAME: Gliph
+        PRODUCT_BUNDLE_IDENTIFIER: chat.gliph.mobile
+        INFOPLIST_FILE: Vision/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Vision/Gliph.entitlements
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        TARGETED_DEVICE_FAMILY: "7"
+    preBuildScripts:
+      - name: Build gliph-core
         script: |
           export PATH="$HOME/.cargo/bin:$PATH"
           "$SRCROOT/tools/build-core.sh"

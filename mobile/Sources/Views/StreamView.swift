@@ -20,6 +20,10 @@ struct StreamView: View {
     /// Whose stream this is, as a user id. Only the room invite needs it: an
     /// ask addressed to you reads differently from one you sent.
     var me: String = ""
+    /// The channel these rows are, where that is not the active one: a window
+    /// that shows one channel for good (Apple Vision Pro). nil follows the
+    /// active channel, as the phone's one stream does.
+    var channel: String? = nil
     /// A tap on @nick. The link rides a gliph://dm/<nick> URL through
     /// SwiftUI's openURL, which is the only way a run inside one Text can act.
     var onMention: (String) -> Void = { _ in }
@@ -88,7 +92,7 @@ struct StreamView: View {
             // rooms can end on the same line (a `state` frame re-sending it, or
             // simply the same last message id after a rebuild). The active
             // channel changing is the honest signal for "this is a new stream".
-            .onChange(of: store.snap.active) { _ in
+            .onChange(of: channel ?? store.snap.active) { _ in
                 pin(proxy)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { pin(proxy) }
             }
@@ -538,13 +542,13 @@ struct Attachment: View {
         _shown = State(initialValue: Self.heights[id])
     }
 
-    private var base: CGFloat { UIScreen.main.bounds.height / 2 }
-    private var step: CGFloat { UIScreen.main.bounds.height / 4 }
+    private var base: CGFloat { Face.screen.height / 2 }
+    private var step: CGFloat { Face.screen.height / 4 }
 
     /// The picture at its full height in the stream's width — the ceiling for
     /// [ + ]. 100% is the whole thing; past that is the lightbox's job.
     private func full(_ img: UIImage) -> CGFloat {
-        (UIScreen.main.bounds.width - 24) * img.size.height / max(img.size.width, 1)
+        (Face.screen.width - 24) * img.size.height / max(img.size.width, 1)
     }
 
     /// A size the reader chose outlives the row it was chosen on.

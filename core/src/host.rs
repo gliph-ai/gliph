@@ -220,6 +220,10 @@ impl GliphClient {
         api::effects_json(&self.inner.borrow_mut().mark_active_read())
     }
 
+    pub fn mark_channel_read(&self, cid: &str) -> String {
+        api::effects_json(&self.inner.borrow_mut().mark_channel_read(cid))
+    }
+
     /// The reader closed a system message (the MOTD, or a release note).
     pub fn dismiss_system(&self, id: &str) -> String {
         api::effects_json(&self.inner.borrow_mut().dismiss_system(id))
@@ -341,6 +345,12 @@ impl GliphClient {
     /// The blob surface, ready to draw.
     pub fn surface(&self) -> String {
         api::surface_json(&self.inner.borrow())
+    }
+
+    /// A person's voxel character (`avatar.rs`): `seed` is the user id,
+    /// `look` the room0 look string or "", `kind` the member kind.
+    pub fn avatar(&self, seed: &str, look: &str, kind: &str) -> String {
+        crate::avatar::model_json(seed, look, kind)
     }
 }
 
@@ -542,6 +552,9 @@ mod wasm {
         pub fn surface(&self) -> String {
             self.0.surface()
         }
+        pub fn avatar(&self, seed: &str, look: &str, kind: &str) -> String {
+            self.0.avatar(seed, look, kind)
+        }
 
         #[wasm_bindgen(js_name = openBlob)]
         pub fn open_blob(&self, blob: &str) -> String {
@@ -720,6 +733,9 @@ mod ffi {
         pub fn mark_active_read(&self) -> String {
             self.inner.mark_active_read()
         }
+        pub fn mark_channel_read(&self, cid: String) -> String {
+            self.inner.mark_channel_read(&cid)
+        }
         pub fn notice(&self, text: String, level: String) -> String {
             self.inner.notice(&text, &level)
         }
@@ -764,6 +780,9 @@ mod ffi {
         }
         pub fn surface(&self) -> String {
             self.inner.surface()
+        }
+        pub fn avatar(&self, seed: String, look: String, kind: String) -> String {
+            self.inner.avatar(&seed, &look, &kind)
         }
 
         pub fn open_blob(&self, blob: String) -> String {

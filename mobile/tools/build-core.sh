@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Build gliph-core for iOS and generate its Swift bindings.
+# Build gliph-core for iOS and visionOS and generate its Swift bindings.
 #
 #   mobile/tools/build-core.sh
 #
 # Produces mobile/Generated/ (the UniFFI Swift shim) and mobile/GliphCore.xcframework
-# (device + simulator slices). Both are build artifacts and neither is committed:
+# (device + simulator slices, iPhone and Apple Vision Pro). Both are build artifacts and neither is committed:
 # a checked-in binding that has to be regenerated whenever core/ changes is one
 # that goes stale unnoticed, and this one holds the encryption.
 #
@@ -21,7 +21,11 @@ OUT="$ROOT/mobile"
 LIB=libgliph_core.a
 
 cd "$CORE"
-for target in aarch64-apple-ios aarch64-apple-ios-sim; do
+# Xcode hands a build phase the SDK of the target it is building. Left set, it
+# would link the iPhone slice against the Vision Pro SDK and the other way
+# round; each cargo target finds its own.
+unset SDKROOT
+for target in aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-visionos aarch64-apple-visionos-sim; do
   cargo build --release --features ffi --target "$target"
 done
 
@@ -43,6 +47,8 @@ rm -rf "$OUT/GliphCore.xcframework"
 xcodebuild -create-xcframework \
   -library "target/aarch64-apple-ios/release/$LIB" -headers "$OUT/Generated/include" \
   -library "target/aarch64-apple-ios-sim/release/$LIB" -headers "$OUT/Generated/include" \
+  -library "target/aarch64-apple-visionos/release/$LIB" -headers "$OUT/Generated/include" \
+  -library "target/aarch64-apple-visionos-sim/release/$LIB" -headers "$OUT/Generated/include" \
   -output "$OUT/GliphCore.xcframework"
 
 echo "core: $OUT/GliphCore.xcframework + $OUT/Generated/gliph_core.swift"

@@ -30,7 +30,7 @@
 
 import Foundation
 import Network
-#if canImport(WiFiAware)
+#if canImport(WiFiAware) && !os(visionOS)
 import WiFiAware
 #endif
 
@@ -251,7 +251,7 @@ final class Mesh {
     /// `service`/`makeDescriptor` and `configureParameters`, which keeps one
     /// connection type for every link in this file.
     private func startAware() {
-        #if canImport(WiFiAware)
+        #if canImport(WiFiAware) && !os(visionOS)
         guard #available(iOS 26, *), !awarePaused else { return }
         guard WACapabilities.supportedFeatures.contains(.wifiAware),
               let pub = WAPublishableService.allServices[SERVICE_TYPE],

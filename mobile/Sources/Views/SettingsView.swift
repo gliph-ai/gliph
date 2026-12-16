@@ -4,7 +4,7 @@
 //  accident.
 
 import SwiftUI
-#if canImport(WiFiAware)
+#if canImport(WiFiAware) && !os(visionOS)
 import DeviceDiscoveryUI
 import WiFiAware
 #endif
@@ -36,7 +36,7 @@ struct SettingsView: View {
                 Row("version", version)
                 Row("commands", "\(store.snap.command_count) · \(store.snap.plugin_command_count) from plugins")
 
-                #if canImport(WiFiAware)
+                #if canImport(WiFiAware) && !os(visionOS)
                 if #available(iOS 26, *), WACapabilities.supportedFeatures.contains(.wifiAware) {
                     Title("Phones nearby")
                     AwarePairing()
@@ -97,7 +97,7 @@ struct SettingsView: View {
     }
 }
 
-#if canImport(WiFiAware)
+#if canImport(WiFiAware) && !os(visionOS)
 /// Wi-Fi Aware pairing (Mesh.swift). Once per pair of phones: one finds, the
 /// other is found, the OS sheet does the rest. After that the two reach each
 /// other in nearby mode with no shared network.

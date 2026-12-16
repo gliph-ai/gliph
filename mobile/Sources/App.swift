@@ -9,6 +9,7 @@
 import SwiftUI
 import UserNotifications
 
+#if !os(visionOS)
 @main
 struct GliphApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
@@ -85,6 +86,8 @@ extension GliphApp {
         return "It can then read your encrypted channels. Approve it only if it is yours and shows \(code)."
     }
 }
+
+#endif
 
 struct RootView: View {
     @EnvironmentObject private var store: Store

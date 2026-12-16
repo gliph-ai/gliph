@@ -156,7 +156,7 @@ struct ChatView: View {
 
     /// Wide enough to read a channel name and its badge, narrow enough that the
     /// conversation behind it is still visibly there.
-    private var railWidth: CGFloat { min(UIScreen.main.bounds.width * 0.82, 300) }
+    private var railWidth: CGFloat { min(Face.screen.width * 0.82, 300) }
 
     // MARK: - chrome
 

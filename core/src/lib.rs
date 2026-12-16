@@ -20,6 +20,7 @@
 //! `docs/protocol.md` is the wire contract. Change it and this changes with it.
 
 pub mod api;
+pub mod avatar;
 pub mod client;
 pub mod crypto;
 pub mod effect;

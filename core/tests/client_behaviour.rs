@@ -1463,6 +1463,31 @@ fn reading_tells_the_server_where_you_got_to() {
     assert_eq!(marks[0]["d"]["marks"]["c_1"], 11, "and it names where we got to");
 }
 
+/// Several windows on screen: reading one of them is not selecting it.
+#[test]
+fn reading_another_window_leaves_the_active_one_alone() {
+    let mut c = seated();
+    c.handle_frame(
+        &json!({"t":"state","d":{"channels":[
+            {"id":"c_1","name":"general","seq":10,"read":10,"role":"op"},
+            {"id":"c_2","name":"dev","seq":4,"read":1,"role":"member"}
+        ]}})
+        .to_string(),
+        NOW,
+    );
+    c.handle_frame(&event(11, "robin", "one").to_string(), NOW);
+    c.set_active("c_1");
+    c.set_reply("e_11");
+    assert_eq!(c.unread("c_2"), 3);
+
+    let fx = c.mark_channel_read("c_2");
+
+    assert_eq!(c.unread("c_2"), 0);
+    assert_eq!(sent(&fx).iter().filter(|f| f["t"] == "read").count(), 1);
+    assert_eq!(c.active, "c_1", "the selection did not move");
+    assert!(!c.reply_display().is_empty(), "and the pending reply is still aimed");
+}
+
 /// Reading the same place twice is not news, and a frame per repaint would be.
 #[test]
 fn reading_the_same_place_twice_says_nothing() {
