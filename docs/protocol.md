@@ -504,7 +504,7 @@ hands each device only its own. All of it lives in `core/src/crypto.rs`.
 | direction | type | payload |
 |---|---|---|
 | c→s | `device.hello` | `{"device","name","pubkey"}`: first frame on every socket. The server answers `device.trust` |
-| s→c | `device.trust` | `{"master","signed","sealed_master","can_establish","devices":[{"id","user_id","name","pubkey","sig","master","legacy"}]}`: this account's devices. Pushed again to every device of the account whenever one is added, approved, forgotten or reset |
+| s→c | `device.trust` | `{"master","signed","sealed_master","can_establish","devices":[{"id","user_id","name","pubkey","sig","master","legacy","last_seen"}]}`: this account's devices. Pushed again to every device of the account whenever one is added, approved, forgotten or reset |
 | c→s | `device.sign` | `{"master"?,"sigs":{dev:sig},"sealed"?:{dev:blob},"reset"?:true}` |
 | c→s | `keys.peers` | `{"channel","epoch"}`. Reply `keys.peers` `{"channel","epoch","max_epoch","devices":[...]}`: approved member devices missing that epoch (all of them when `epoch` is 0) |
 | c→s | `keys.publish` | `{"channel","epoch","entries":{dev:blob}}`. Everyone in the channel gets `keys.epoch` `{"channel","epoch"}` |
@@ -517,9 +517,10 @@ Each account has one ECDSA P-256 **master key**. It signs every device:
 `sig = ECDSA-SHA256(master, "gliph/device/v1\n{user_id}\n{device_id}\n{pubkey}")`,
 DER, base64. `master` is base64 SPKI.
 
-- **First device.** `device.trust` has `master: ""` and `can_establish: true`.
-  The client mints the master key and sends `device.sign` with `master` and its
-  own signature. On an account whose devices predate signing (`legacy`), the
+- **First device.** `device.trust` has `master: ""` and `can_establish: true`
+  for every device until one signs: an account signed in on two devices at
+  once is not stuck, and the first to sign wins. The client mints the master
+  key and sends `device.sign` with `master` and its own signature. On an account whose devices predate signing (`legacy`), the
   first one to connect signs the other legacy devices in the same frame; it
   may not sign a device registered after signing shipped.
 - **Every later device** arrives unsigned. It shows its **approval code**,
@@ -533,6 +534,10 @@ DER, base64. `master` is base64 SPKI.
   `gliph://approve/<code>` (the core's `device.qr`). A phone's camera opens
   it in Gliph, which asks the person to confirm and then runs the same
   `/approve <code>`. The code still travels by the person, never the server.
+  The waiting device names the approved device used most recently (its
+  `name` and `last_seen`), so the person knows where to type it.
+  `/devices forget` refuses the account's last approved device: with none
+  left, nothing could approve the next.
 - **The gate.** The server verifies every signature against `master`, lists
   only signed devices in `keys.peers`, drops `keys.publish` entries for any
   other, refuses `keys.publish` from an unsigned device, and answers its

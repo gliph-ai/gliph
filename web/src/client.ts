@@ -700,7 +700,7 @@ export class Client {
       this.retry = 0;
       this.lastSeen = Date.now();
       this.onConnected?.();
-      this.dispatch(this.core.connected(navigator.platform || "web", Date.now()));
+      this.dispatch(this.core.connected(deviceName(), Date.now()));
       // Catch-up arrives in the next few frames; go live once it has landed.
       setTimeout(() => this.core.goLive(), 2500);
       // The ICE list is warmed here: a transfer offer can arrive at any moment
@@ -974,3 +974,13 @@ export class Client {
 
 /** What room.ts gets from the client: a send seam, auth, and the roster. */
 export type RoomCtx = ReturnType<Client["roomCtx"]>;
+
+/** What this device is called when another one is told to approve it, or it
+ *  is told which one to approve from: the desktop app and a browser on the
+ *  same Mac report the same `navigator.platform`, so say which it is. */
+function deviceName(): string {
+  const p = navigator.platform || "";
+  const os = p.startsWith("Mac") ? "Mac" : p.startsWith("Win") ? "Windows" : p.startsWith("Linux") ? "Linux" : "";
+  const what = isTauri() ? "Gliph app" : "browser";
+  return os ? `${what} on ${os}` : what;
+}

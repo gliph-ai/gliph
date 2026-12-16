@@ -208,5 +208,11 @@
     "date": "2026-11-18",
     "title": "Talk to your coding agents from a channel",
     "body": "Run /substrate link <project> in a channel to see that project's agent conversations there. Type @<project> and a message to send it to the project's coding agent, after the developer approves it. Sign in to substrate.gliph.sh with your Gliph account in one click."
+  },
+  {
+    "id": "r-approve-from",
+    "date": "2026-12-16",
+    "title": "A new device tells you where to approve it",
+    "body": "A device that waits for approval now names the device to approve it from, and when you last used it. Gliph no longer lets you forget your last approved device, because then no device could approve the next one."
   }
 ]

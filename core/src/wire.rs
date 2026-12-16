@@ -280,6 +280,10 @@ pub struct DeviceKey {
     /// signer may vouch for it.
     #[serde(default)]
     pub legacy: bool,
+    /// When it last connected (RFC 3339), so a waiting device can name the
+    /// approved one to pick up.
+    #[serde(default)]
+    pub last_seen: String,
 }
 
 impl DeviceKey {

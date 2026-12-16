@@ -170,6 +170,35 @@ pub struct Trust {
     told: BTreeSet<String>,
 }
 
+/// A device name as people say it. Older builds sent the browser's raw
+/// `navigator.platform`.
+fn device_label(name: &str) -> String {
+    match name {
+        "" => "your other device".into(),
+        "MacIntel" => "your Mac".into(),
+        "Win32" => "your Windows PC".into(),
+        n if n.starts_with("Linux") => "your Linux PC".into(),
+        n => format!("your {n}"),
+    }
+}
+
+/// "today", "yesterday" or "N days ago" for an RFC 3339 stamp.
+fn seen_ago(stamp: &str, now_ms: i64) -> String {
+    let p = |a: usize, b: usize| stamp.get(a..b).and_then(|x| x.parse::<i64>().ok());
+    let (Some(y), Some(m), Some(d)) = (p(0, 4), p(5, 7), p(8, 10)) else { return "a while ago".into() };
+    // Days since 1970-01-01 for a civil date (Howard Hinnant's days_from_civil).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let day = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+    match now_ms.div_euclid(86_400_000) - day {
+        i64::MIN..=0 => "today".into(),
+        1 => "yesterday".into(),
+        n => format!("{n} days ago"),
+    }
+}
+
 /// `gliph://approve/<code>` as QR rows ('1' dark), for the unapproved
 /// device to show and a phone camera to open in Gliph, which then confirms and
 /// runs `/approve <code>`. The code still travels by the person, not the server.
@@ -1359,9 +1388,17 @@ impl Client {
 
         if !self.trust.signed {
             if self.trust.told.insert(format!("me:{}", self.trust.code)) {
+                // Name the approved device most recently used, so the person
+                // knows where to go instead of guessing between them.
+                let from = devices
+                    .iter()
+                    .filter(|d| d.id != me.id && d.signed())
+                    .max_by(|a, b| a.last_seen.cmp(&b.last_seen))
+                    .map(|d| format!("on {} (used {})", device_label(&d.name), seen_ago(&d.last_seen, self.now_ms)))
+                    .unwrap_or_else(|| "on a device you already approved".into());
                 self.notice(
                     &format!(
-                        "this device needs approval before it can read encrypted channels. on a signed-in device, type /approve {}",
+                        "this device needs approval before it can read encrypted channels. {from}, type /approve {}. if you no longer have it, type /devices reset here",
                         self.trust.code
                     ),
                     "info",

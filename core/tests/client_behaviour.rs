@@ -1543,3 +1543,18 @@ fn the_first_sight_anchor_stays_on_the_device() {
         "but the server is not told we read 300 messages we never saw",
     );
 }
+
+#[test]
+fn a_waiting_device_is_told_which_device_to_approve_from() {
+    let mut a = seated();
+    let mut first = establish(&mut a);
+    first["name"] = json!("MacIntel");
+    first["last_seen"] = json!("2027-01-14T10:00:00Z"); // NOW is 2027-01-15
+    let (b, _) = second_device(&first["master"].clone(), &first);
+    let texts: Vec<String> = b.notices_for("").iter().map(|n| n.text.clone()).collect();
+    assert!(
+        texts.iter().any(|t| t.contains("on your Mac (used yesterday), type /approve")),
+        "the approver is named: {texts:?}"
+    );
+}
+

@@ -53,6 +53,9 @@ type Device struct {
 	// Registered before device signing existed: the account's first signer
 	// may vouch for it.
 	Legacy bool `json:"legacy,omitempty"`
+	// When the device last said hello, so a waiting device can be told which
+	// approved one to pick up.
+	LastSeen string `json:"last_seen,omitempty"`
 	// The epoch the owner joined the channel at; 0 outside a channel query.
 	JoinedEpoch int64 `json:"-"`
 }
@@ -95,7 +98,7 @@ func (s *Store) UpsertDevice(userID, devID, name, pubkey string) (bool, error) {
 			pubkey, name, now(), devID)
 		return err == nil, err
 	default:
-		_, err = s.db.Exec(`UPDATE devices SET last_seen=? WHERE id=?`, now(), devID)
+		_, err = s.db.Exec(`UPDATE devices SET name=?, last_seen=? WHERE id=?`, name, now(), devID)
 		return false, err
 	}
 }
@@ -104,7 +107,8 @@ const devCols = `d.id,d.user_id,u.nick,d.name,d.pubkey,d.sig,u.master_key,d.lega
 
 // DevicesForUser is every device an account owns, signed or not.
 func (s *Store) DevicesForUser(userID string) ([]Device, error) {
-	return s.devices(`SELECT `+devCols+`,0 FROM devices d
+	// last_seen only goes to the account itself, never to channel peers.
+	return s.devices(`SELECT `+devCols+`,d.last_seen,0 FROM devices d
 	  JOIN users u ON u.id=d.user_id WHERE d.user_id=? ORDER BY d.created_at`, userID)
 }
 
@@ -112,7 +116,7 @@ func (s *Store) DevicesForUser(userID string) ([]Device, error) {
 // exact set a client may seal a channel key to. An unsigned device is nobody's
 // peer until another device of its account signs it.
 func (s *Store) DevicesInChannel(cid string) ([]Device, error) {
-	return s.devices(`SELECT `+devCols+`,m.joined_epoch FROM devices d
+	return s.devices(`SELECT `+devCols+`,'',m.joined_epoch FROM devices d
 	  JOIN users u ON u.id=d.user_id
 	  JOIN members m ON m.user_id=d.user_id AND m.channel_id=?
 	  WHERE d.sig <> ''
@@ -129,7 +133,7 @@ func (s *Store) devices(q string, args ...any) ([]Device, error) {
 	for rows.Next() {
 		var d Device
 		var legacy int
-		if err := rows.Scan(&d.ID, &d.UserID, &d.Nick, &d.Name, &d.Pubkey, &d.Sig, &d.Master, &legacy, &d.JoinedEpoch); err != nil {
+		if err := rows.Scan(&d.ID, &d.UserID, &d.Nick, &d.Name, &d.Pubkey, &d.Sig, &d.Master, &legacy, &d.LastSeen, &d.JoinedEpoch); err != nil {
 			return nil, err
 		}
 		d.Legacy = legacy == 1
@@ -198,7 +202,7 @@ func (s *Store) MaxEpoch(cid string) int64 {
 // DevicesMissingEpoch reports member devices that have no sealed copy of an
 // epoch — the work list a client uses to re-key after someone joins.
 func (s *Store) DevicesMissingEpoch(cid string, epoch int64) ([]Device, error) {
-	return s.devices(`SELECT `+devCols+`,m.joined_epoch FROM devices d
+	return s.devices(`SELECT `+devCols+`,'',m.joined_epoch FROM devices d
 	  JOIN users u ON u.id=d.user_id
 	  JOIN members m ON m.user_id=d.user_id AND m.channel_id=?
 	  WHERE d.sig <> '' AND NOT EXISTS (SELECT 1 FROM channel_keys k
@@ -306,14 +310,36 @@ func (s *Store) SignDevices(uid, master string, reset bool, keep string, sigs, s
 	return tx.Commit()
 }
 
+// ErrLastApproved refuses forgetting the account's last approved device:
+// with none left, nothing could approve the next.
+var ErrLastApproved = errors.New("that is your last approved device: approve another one first, or nothing can approve the next")
+
 // ForgetDevice drops one of an account's devices and every key sealed to it.
+// The last approved device stays; the count and the delete are one statement,
+// so two forgets at once cannot each leave the other as the last.
 func (s *Store) ForgetDevice(uid, devID string) error {
-	if _, err := s.db.Exec(`DELETE FROM channel_keys WHERE device_id IN
-	  (SELECT id FROM devices WHERE id=? AND user_id=?)`, devID, uid); err != nil {
+	tx, err := s.db.Begin()
+	if err != nil {
 		return err
 	}
-	_, err := s.db.Exec(`DELETE FROM devices WHERE id=? AND user_id=?`, devID, uid)
-	return err
+	defer tx.Rollback()
+	// Lock the account's row first: on PostgreSQL two forgets would otherwise
+	// each count two approved devices and both delete.
+	if _, err := tx.Exec(`UPDATE users SET id=id WHERE id=?`, uid); err != nil {
+		return err
+	}
+	res, err := tx.Exec(`DELETE FROM devices WHERE id=? AND user_id=? AND (sig='' OR
+	  (SELECT COUNT(*) FROM devices WHERE user_id=? AND sig<>'') > 1)`, devID, uid, uid)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrLastApproved
+	}
+	if _, err := tx.Exec(`DELETE FROM channel_keys WHERE device_id=?`, devID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // trustFrame is one connection's view of its account's devices.
@@ -322,15 +348,14 @@ func (s *Server) trustFrame(c *Conn) Frame {
 	master := s.St.MasterKey(c.user.ID)
 	d := map[string]any{"master": master, "devices": devs, "signed": false}
 	if c.device != "" {
-		sig, sealed, legacy := s.St.deviceTrust(c.device)
+		sig, sealed, _ := s.St.deviceTrust(c.device)
 		d["signed"] = sig != "" && master != ""
 		if sig != "" {
 			d["sealed_master"] = sealed
 		}
-		// Minting the account master key is for the account's first device,
-		// or a device that predates signing. A new device on an account that
-		// already has others waits to be approved by one of them.
-		d["can_establish"] = master == "" && (legacy || len(devs) <= 1)
+		// An account nobody has approved a device on yet has nothing to
+		// protect: whichever device signs first becomes its first device.
+		d["can_establish"] = master == ""
 	}
 	return Frame{T: "device.trust", D: d}
 }
@@ -409,10 +434,6 @@ func (s *Server) handleDeviceSign(c *Conn, raw json.RawMessage) error {
 	case current == "":
 		if d.Master == "" {
 			return errors.New("this account has no signing key yet")
-		}
-		_, _, legacy := s.St.deviceTrust(c.device)
-		if !legacy && len(devs) > 1 {
-			return errors.New("approve this device from one you already use")
 		}
 		// The first signer vouches for itself and for devices that predate
 		// signing, never for one that arrived after it.
