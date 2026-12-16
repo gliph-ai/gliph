@@ -226,5 +226,11 @@
     "date": "2026-12-16",
     "title": "/msg opens the conversation",
     "body": "Type /msg and a name to go straight to your direct conversation with that person."
+  },
+  {
+    "id": "r-approve-all",
+    "date": "2026-12-16",
+    "title": "Approve your new devices at once",
+    "body": "Type /approve all to see each of your devices that is online and waits for approval, with its code. Check the codes, then type /approve all yes. Each device in the approval list shows the icon of its platform."
   }
 ]

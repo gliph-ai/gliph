@@ -198,6 +198,10 @@ func (s *Server) removeConn(c *Conn) {
 		}
 	}
 	s.mu.Unlock()
+	// The account's other devices list which devices are online.
+	if c.device() != "" && !last {
+		s.sendTrust(c.user.ID)
+	}
 	// A closed socket is a walk out of any 3D room it was standing in.
 	s.roomDisconnect(c)
 	if last {

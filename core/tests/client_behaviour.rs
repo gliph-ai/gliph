@@ -1605,3 +1605,50 @@ fn the_approval_list_skips_stale_devices_and_notices_only_live_ones() {
     let new: Vec<String> = a.notices_for(&ch)[before..].iter().map(|n| n.text.clone()).collect();
     assert_eq!(new.len(), 1, "only the device showing its code right now gets a chat line: {new:?}");
 }
+
+#[test]
+fn approve_all_lists_online_devices_then_signs_them_on_yes() {
+    let mut a = seated();
+    let first = establish(&mut a);
+    let master = first["master"].clone();
+    let key = || {
+        let mut d = Client::new();
+        d.set_session("https://gliph.test", "t", r#"{"id":"u_1","nick":"waseem","role":"admin"}"#);
+        sent(&d.connected("x", NOW)).into_iter().find(|f| f["t"] == "device.hello").unwrap()["d"]["pubkey"].clone()
+    };
+    let row = |id: &str, online: bool| json!({"id":id,"pubkey":key(),"user_id":"u_1","name":id,"master":master,
+        "last_seen":"2027-01-15T07:00:00Z","online":online});
+    a.handle_frame(
+        &json!({"t":"device.trust","d":{"master":master,"devices":[first, row("d_a", true), row("d_b", true), row("d_off", false)]}})
+            .to_string(),
+        NOW,
+    );
+    // Nothing is signed until the person has seen the list.
+    let fx = a.submit("/approve-all");
+    assert!(!sent_types(&fx).contains(&"device.sign".to_string()));
+    let ch = a.active.clone();
+    let shown = a.notices_for(&ch).last().unwrap().text.clone();
+    assert!(shown.contains("d_a") && shown.contains("d_b") && !shown.contains("d_off"), "{shown}");
+
+    let fx = a.submit("/approve all yes");
+    let sign = sent(&fx).into_iter().find(|f| f["t"] == "device.sign").expect("signs on yes");
+    let mut ids: Vec<&String> = sign["d"]["sigs"].as_object().unwrap().keys().collect();
+    ids.sort();
+    assert_eq!(ids, ["d_a", "d_b"]);
+    assert_eq!(sign["d"]["sealed"].as_object().unwrap().len(), 2);
+
+    // A key that changed after the list was shown is not the code the person saw.
+    a.submit("/approve all");
+    let mut swapped = row("d_a", true);
+    swapped["id"] = json!("d_a");
+    a.handle_frame(
+        &json!({"t":"device.trust","d":{"master":master,"devices":[first, swapped]}}).to_string(),
+        NOW,
+    );
+    let fx = a.submit("/approve all yes");
+    assert!(!sent_types(&fx).contains(&"device.sign".to_string()), "a swapped key is not signed");
+
+    // The confirmation is used up: a second yes signs nothing.
+    let fx = a.submit("/approve all yes");
+    assert!(!sent_types(&fx).contains(&"device.sign".to_string()));
+}

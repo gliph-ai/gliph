@@ -168,6 +168,10 @@ pub struct Trust {
     devices: Vec<DeviceKey>,
     #[serde(skip)]
     told: BTreeSet<String>,
+    /// The devices a bare `/approve all` listed, as (id, public key): `/approve
+    /// all yes` signs a device only if its key is still the one whose code was shown.
+    #[serde(skip)]
+    confirm: Vec<(String, String)>,
 }
 
 /// A device name as people say it. Older builds sent the browser's raw
@@ -1473,40 +1477,101 @@ impl Client {
     /// `/approve <code>`: sign another device of this account and seal the
     /// master key to it, so it can approve the next one.
     fn approve(&mut self, code: &str, fx: &mut Effects) {
+        let words: Vec<String> = code.split_whitespace().map(str::to_lowercase).collect();
+        if words.first().map(String::as_str) == Some("all") {
+            return self.approve_all(words.get(1).map(String::as_str) == Some("yes"), fx);
+        }
         let want: String = code.chars().filter(|c| c.is_ascii_hexdigit()).collect::<String>().to_lowercase();
         if want.is_empty() {
-            self.notice("usage: /approve <code shown on the new device>", "info");
+            self.notice("usage: /approve <code shown on the new device>, or /approve all", "info");
             return;
         }
+        let me = self.identity(fx);
+        let found: Vec<DeviceKey> = self
+            .trust
+            .devices
+            .iter()
+            .filter(|d| d.id != me.id && fingerprint(&d.pubkey).replace('-', "") == want)
+            .cloned()
+            .collect();
+        if found.is_empty() {
+            self.notice(&format!("no device of yours is waiting with code {code}"), "error");
+            return;
+        }
+        self.sign_devices(&found, fx);
+    }
+
+    /// `/approve all`: the waiting devices that are connected right now, so
+    /// the person can look at each screen. A bare `/approve all` lists them
+    /// with their codes; `/approve all yes` signs exactly that list. The code
+    /// check is what keeps a device the server slipped in from getting the
+    /// master key, so the list is shown before anything is signed.
+    fn approve_all(&mut self, yes: bool, fx: &mut Effects) {
+        let me = self.identity(fx);
+        if yes {
+            let shown = std::mem::take(&mut self.trust.confirm);
+            let targets: Vec<DeviceKey> = self
+                .trust
+                .devices
+                .iter()
+                .filter(|d| shown.contains(&(d.id.clone(), d.pubkey.clone())) && !d.signed())
+                .cloned()
+                .collect();
+            if targets.is_empty() {
+                self.notice("type /approve all first, to see which devices it approves", "info");
+                return;
+            }
+            return self.sign_devices(&targets, fx);
+        }
+        let online: Vec<DeviceKey> =
+            self.trust.devices.iter().filter(|d| d.id != me.id && d.online && !d.signed()).cloned().collect();
+        if online.is_empty() {
+            self.trust.confirm.clear();
+            self.notice("no device of yours is online and waiting. open Gliph on it first", "info");
+            return;
+        }
+        let list: Vec<String> = online
+            .iter()
+            .map(|d| format!("{} {}", device_label(&d.name).trim_start_matches("your "), fingerprint(&d.pubkey)))
+            .collect();
+        self.trust.confirm = online.iter().map(|d| (d.id.clone(), d.pubkey.clone())).collect();
+        self.notice(
+            &format!(
+                "online and waiting: {}. check that each one shows its code, then type /approve all yes",
+                list.join(", ")
+            ),
+            "info",
+        );
+    }
+
+    /// Sign devices with the master key and seal it to each, at most 64 per
+    /// frame (the server's limit).
+    fn sign_devices(&mut self, targets: &[DeviceKey], fx: &mut Effects) {
         let Some(m) = self.master() else {
             self.notice("this device is not approved itself, so it cannot approve another", "error");
             return;
         };
+        let Some(secret) = hex_bytes(&m.secret_hex()) else { return };
         let uid = self.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
-        let me = self.identity(fx);
-        let found = self
-            .trust
-            .devices
-            .iter()
-            .find(|d| d.id != me.id && fingerprint(&d.pubkey).replace('-', "") == want)
-            .cloned();
-        let Some(d) = found else {
-            self.notice(&format!("no device of yours is waiting with code {code}"), "error");
-            return;
-        };
-        let Some(sealed) = hex_bytes(&m.secret_hex()).and_then(|raw| seal_for(&d.pubkey, MASTER_INFO, &raw))
-        else {
-            self.notice("that device's key is unreadable", "error");
-            return;
-        };
-        fx.send(Frame::new(
-            "device.sign",
-            json!({
-                "sigs": { d.id.clone(): m.sign_device(&uid, &d.id, &d.pubkey) },
-                "sealed": { d.id.clone(): sealed },
-            }),
-        ));
-        self.notice(&format!("approved {}", if d.name.is_empty() { &d.id } else { &d.name }), "info");
+        let mut names = Vec::new();
+        for chunk in targets.chunks(64) {
+            let (mut sigs, mut sealed) = (serde_json::Map::new(), serde_json::Map::new());
+            for d in chunk {
+                let Some(box_) = seal_for(&d.pubkey, MASTER_INFO, &secret) else {
+                    self.notice(&format!("{}'s key is unreadable", d.name), "error");
+                    continue;
+                };
+                sigs.insert(d.id.clone(), json!(m.sign_device(&uid, &d.id, &d.pubkey)));
+                sealed.insert(d.id.clone(), json!(box_));
+                names.push(if d.name.is_empty() { d.id.clone() } else { d.name.clone() });
+            }
+            if !sigs.is_empty() {
+                fx.send(Frame::new("device.sign", json!({ "sigs": sigs, "sealed": sealed })));
+            }
+        }
+        if !names.is_empty() {
+            self.notice(&format!("approved {}", names.join(", ")), "info");
+        }
     }
 
     /// `/devices reset`: mint a new master key with this device as its only
@@ -1734,6 +1799,7 @@ impl Client {
             // Signing happens here because the master key never leaves the
             // device. The server lists both in its manifest, for the palette.
             "approve" => self.approve(&rest, &mut fx),
+            "approve-all" => self.approve(&format!("all {rest}"), &mut fx),
             "devices" if rest == "reset" => self.reset_trust(&mut fx),
             "send" if self.nearby.on => {
                 self.offer_to = rest.trim_start_matches('@').to_string();

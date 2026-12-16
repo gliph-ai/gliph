@@ -402,6 +402,17 @@ function qrSvg(rows: string[]): string {
     `<rect width="${n}" height="${n}" fill="#fff"/><path d="${d}" fill="#000"/></svg>`;
 }
 
+/** The OS a device name mentions ("Gliph app on Mac", "iPhone", "browser on
+ *  Windows"), as its icon; nothing for a name that mentions none. */
+function platformIcon(name: string): string {
+  const icon = /Mac|iPhone|iPad/.test(name) ? icons.apple()
+    : /Windows/.test(name) ? icons.windows()
+    : /Linux/.test(name) ? icons.linux()
+    : /Android/.test(name) ? icons.android()
+    : "";
+  return icon ? `<span class="platform" aria-hidden="true">${icon}</span>` : "";
+}
+
 /** The device-approval bar: this device waiting, or another one waiting on it. */
 function renderDeviceBar(c: Client): string {
   const d = c.device;
@@ -411,7 +422,7 @@ function renderDeviceBar(c: Client): string {
       `scan this with your phone's camera, or on a device you already use, type <b>/approve ${esc(d.code)}</b></span></div>`;
   }
   return d.pending.map((p) =>
-    `<div class="devicebar">${esc(p.name || "a new device")} wants to read your encrypted channels. ` +
+    `<div class="devicebar">${platformIcon(p.name)}${esc(p.name || "a new device")} wants to read your encrypted channels. ` +
     `if it shows ${esc(p.code)}, type <b>/approve ${esc(p.code)}</b></div>`).join("");
 }
 

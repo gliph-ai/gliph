@@ -27,7 +27,7 @@ equivalent (a phone keyboard has no ↑ key), `—` means still to do.
 | ``` opens the Monaco code editor popup | ✓ | — | — |
 | IRC formatting codes, links, link cards | ✓ | partial | partial |
 | E2E encrypted channels (a sealed AES-256-GCM key per channel epoch; MLS is the upgrade path) | ✓ | ✓ | ✓ |
-| New device approval: `/approve <code>` from a device you use, approval bar, "unapproved device" in the member list, `/devices` | ✓ | ✓ | ✓ |
+| New device approval: `/approve <code>` from a device you use (`/approve all` lists the waiting devices that are online, `/approve all yes` approves them), approval bar with platform icons, "unapproved device" in the member list, `/devices` | ✓ | ✓ | ✓ |
 | Approve by QR: the new device shows its code as a QR code, a phone's camera opens `gliph://approve/<code>` and Gliph asks to confirm | shows the QR | ✓ | ✓ |
 | Channel history policy (`/create #name sealed`), shown in the title strip | ✓ | ✓ | ✓ |
 | File transfer, nearby mesh | ✓ | ✓ | ✓ (NsdManager + TCP, the `Mesh.swift` wire) |

@@ -56,6 +56,9 @@ type Device struct {
 	// When the device last said hello, so a waiting device can be told which
 	// approved one to pick up.
 	LastSeen string `json:"last_seen,omitempty"`
+	// Holds a socket right now; set only in the account's own device.trust,
+	// so `/approve all` can offer just the devices the person has in front of them.
+	Online bool `json:"online,omitempty"`
 	// The epoch the owner joined the channel at; 0 outside a channel query.
 	JoinedEpoch int64 `json:"-"`
 }
@@ -345,6 +348,15 @@ func (s *Store) ForgetDevice(uid, devID string) error {
 // trustFrame is one connection's view of its account's devices.
 func (s *Server) trustFrame(c *Conn) Frame {
 	devs, _ := s.St.DevicesForUser(c.user.ID)
+	online := map[string]bool{}
+	s.mu.RLock()
+	for _, o := range s.conns[c.user.ID] {
+		online[o.device()] = true
+	}
+	s.mu.RUnlock()
+	for i := range devs {
+		devs[i].Online = online[devs[i].ID]
+	}
 	master := s.St.MasterKey(c.user.ID)
 	d := map[string]any{"master": master, "devices": devs, "signed": false}
 	if c.device() != "" {
@@ -376,6 +388,17 @@ func (s *Server) touchLiveDevices() {
 	s.mu.RUnlock()
 	for _, id := range ids {
 		s.St.db.Exec(`UPDATE devices SET last_seen=? WHERE id=?`, now(), id)
+	}
+}
+
+// sendTrust sends every connection of an account its device.trust, for a
+// change only the account sees (a device coming online or going away).
+func (s *Server) sendTrust(uid string) {
+	s.mu.RLock()
+	list := append([]*Conn(nil), s.conns[uid]...)
+	s.mu.RUnlock()
+	for _, c := range list {
+		c.Send(s.trustFrame(c))
 	}
 }
 
@@ -502,9 +525,11 @@ func registerTrustCommands(add func(name, usage, desc, scope, minRole string, ar
 		[]Arg{{Name: "action", Type: "text"}, {Name: "code", Type: "text"}}, cmdDevices)
 	// The core signs on the device and never sends /approve; this handler
 	// only answers a client too old to know it.
-	add("approve", "/approve <code>", "let another of your devices read encrypted channels", "any", "member",
+	add("approve", "/approve <code> | all [yes]", "let another of your devices read encrypted channels; all lists the ones online, all yes approves them", "any", "member",
 		[]Arg{{Name: "code", Type: "text", Required: true}},
 		func(c *Ctx) error { return errors.New("approving a device needs a newer gliph on this device") })
+	add("approve-all", "/approve-all [yes]", "the same as /approve all: list your devices online and waiting, then approve them with yes", "any", "member",
+		nil, func(c *Ctx) error { return errors.New("approving a device needs a newer gliph on this device") })
 }
 
 func cmdDevices(c *Ctx) error {
@@ -578,7 +603,8 @@ func (s *Server) handleCryptoFrame(c *Conn, typ string, raw json.RawMessage) boo
 			// Everyone else on the account learns there is a device waiting.
 			s.pushTrust(c.user.ID)
 		} else {
-			c.Send(s.trustFrame(c))
+			// Only who is online changed: no member lists to refresh.
+			s.sendTrust(c.user.ID)
 		}
 		if fresh {
 			// A new device changes no membership, so nobody would otherwise

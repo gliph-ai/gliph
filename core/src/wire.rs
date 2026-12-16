@@ -284,6 +284,9 @@ pub struct DeviceKey {
     /// approved one to pick up.
     #[serde(default)]
     pub last_seen: String,
+    /// Connected right now (the account's own `device.trust` only).
+    #[serde(default)]
+    pub online: bool,
 }
 
 impl DeviceKey {

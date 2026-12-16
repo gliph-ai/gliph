@@ -778,6 +778,7 @@ svg.dia { vertical-align: -1px; }
   border-bottom: 1px solid var(--border-2); background: var(--surface);
 }
 .devicebar b { color: var(--accent); }
+.devicebar .platform { display: inline-flex; vertical-align: -2px; margin-right: 6px; color: var(--muted); }
 .devicebar:has(.qr) { display: flex; align-items: center; gap: 14px; }
 .devicebar .qr { flex: 0 0 auto; width: 132px; height: 132px; border-radius: 6px; }
 
