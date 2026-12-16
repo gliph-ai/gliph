@@ -1086,7 +1086,13 @@ func (sh *Shard) EnsureTeam(slug, host string) error {
 	if !validSlug(slug) || host == "" {
 		return fmt.Errorf("want <slug>@<host>, got %q@%q", slug, host)
 	}
-	err := sh.claimTenant(tenantFile{Slug: slug, Name: slug, Hosts: []string{host}})
+	// A team at a path (an org's team) is named as people say it: "tuli",
+	// the path, not its slug "root--tuli". A team on its own host keeps its slug.
+	name := slug
+	if _, path, ok := strings.Cut(hostKey(host), "/"); ok {
+		name = path
+	}
+	err := sh.claimTenant(tenantFile{Slug: slug, Name: name, Hosts: []string{host}})
 	if !errors.Is(err, errTeamExists) {
 		return err
 	}
@@ -1102,5 +1108,6 @@ func (sh *Shard) EnsureTeam(slug, host string) error {
 	if shard != sh.opts.Name || !sameHosts(strings.Split(hosts, ","), []string{host}) {
 		return fmt.Errorf("team %s is on record at %s on shard %q, not %s here", slug, hosts, shard, host)
 	}
-	return nil
+	_, err = reg.Exec(`UPDATE gliph_tenants SET name=$2 WHERE slug=$1 AND name=slug`, slug, name)
+	return err
 }

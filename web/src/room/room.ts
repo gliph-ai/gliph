@@ -12,6 +12,7 @@
  *  none of it is in the first paint — the Monaco deal (codepad.ts).
  */
 
+import { BoardSaver, GAVE_UP } from "./boardSaver";
 import { ROOMS } from "./engine.js";
 import { createRoom0Game, EMOTES } from "./three/game3d.js";
 import { LOOKS, parseLook, lookToString, hashString } from "./three/avatar3d.js";
@@ -72,6 +73,9 @@ const NOTE_COLORS = ["#f7e463", "#f9a8c9", "#8fd0ff", "#9fe6a0", "#ffb36b", "#c9
 const noteColor = (i: unknown): string =>
   NOTE_COLORS[Number.isInteger(i) ? (i as number) : -1] ?? NOTE_COLORS[0]!;
 const uid = () => Math.random().toString(36).slice(2, 10);
+/** By session, channel and board; they outlive the room (boardSaver.ts). */
+const boardSavers = new Map<string, BoardSaver>();
+window.addEventListener("pagehide", () => { for (const s of boardSavers.values()) void s.flush(); });
 const EMBED_ORIGIN = "https://embed.diagrams.net";
 const EMBED_URL = `${EMBED_ORIGIN}/?embed=1&proto=json&spin=1&ui=min&noSaveBtn=1`;
 
@@ -107,12 +111,16 @@ export function openRoom(ctx: RoomCtx, channel: string) {
   };
   const getBoard = (kind: string) =>
     apiFetch(`/api/room/board?channel=${encodeURIComponent(channel)}&kind=${kind}`).then((r) => r.json());
-  const saveBoard = (kind: string, data: unknown) =>
-    apiFetch(`/api/room/board?channel=${encodeURIComponent(channel)}&kind=${kind}`, {
+  const saveBoard = (kind: string, data: unknown) => {
+    const body = JSON.stringify({ data });
+    return apiFetch(`/api/room/board?channel=${encodeURIComponent(channel)}&kind=${kind}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${ctx.token()}` },
-      body: JSON.stringify({ data }),
+      body,
+      // Outlives the page when it closes; browsers refuse that above 64 KB.
+      keepalive: new TextEncoder().encode(body).length < 60_000,
     });
+  };
 
   // ---- the overlay ----
 
@@ -682,6 +690,36 @@ export function openRoom(ctx: RoomCtx, channel: string) {
   // ---- whiteboards ----
 
   let boardCleanup: (() => void) | null = null;
+  const session = () => `${ctx.api("")} ${ctx.user()?.id ?? ""}`;
+  const saver = (kind: string, delay: number) => {
+    const mine = session();
+    const key = `${mine} ${channel} ${kind}`;
+    const get = () => getBoard(kind).then((r) => r?.board?.data);
+    const put = async (data: unknown) => {
+      // A retry after switching team or account would go out under the new one.
+      if (session() !== mine) throw new Error("room api 401");
+      return saveBoard(kind, data);
+    };
+    const report = (problem: string | null) => {
+      const name = kind === "tasks" ? "This week" : "sketch";
+      if (closed) {
+        // Saved after the room closed: nothing needs this saver any more. (A
+        // room opened since has put its own report here, so it is not ours.)
+        if (!problem) boardSavers.delete(key);
+        else if (problem === GAVE_UP) ctx.notice(`could not save your last change to the ${name} board in room0`);
+      }
+      else if (boardOpen === kind) boardError(problem);
+      else if (problem === GAVE_UP) systemLog("could not save the board. Open it again to retry");
+    };
+    const had = boardSavers.get(key);
+    if (had) return Object.assign(had, { get, put, report });
+    const made = new BoardSaver(get, put, delay, report);
+    boardSavers.set(key, made);
+    return made;
+  };
+  const savers = { tasks: saver("tasks", 800), drawing: saver("drawing", 1200) };
+  const flushBoards = () => { void savers.tasks.flush(); void savers.drawing.flush(); };
+  const LOAD_FAILED = "could not load the board. Close it and open it again";
   function closeBoard() {
     boardCleanup?.();
     boardCleanup = null;
@@ -716,28 +754,20 @@ export function openRoom(ctx: RoomCtx, channel: string) {
     }
   });
 
-  // The left office whiteboard: a Trello-style sticky board, debounced
-  // last-writer-wins through the room boards API.
+  // The left office whiteboard: a Trello-style sticky board, last writer wins
+  // through the room boards API (boardSaver.ts).
   function openTasksBoard() {
     // nosemgrep: javascript.browser.security.insecure-innerhtml, javascript.browser.security.insecure-document-method -- constant board title
     el("boardModal").innerHTML = boardShell("📌 This week");
     const body = el("boardBody");
     body.innerHTML = `<div class="boardLoading">Loading the board…</div>`;
     let lanes: Lane[] | null = null;
-    let saveTimer: ReturnType<typeof setTimeout> | null = null;
     const defaultLanes = (): Lane[] => [
       { id: uid(), title: "To do", notes: [] },
       { id: uid(), title: "In progress", notes: [] },
       { id: uid(), title: "Done", notes: [] },
     ];
-    const scheduleSave = () => {
-      if (saveTimer) clearTimeout(saveTimer);
-      saveTimer = setTimeout(() => {
-        saveBoard("tasks", { lanes })
-          .then(() => boardError(null))
-          .catch(() => boardError("save failed — retrying on next change"));
-      }, 800);
-    };
+    const scheduleSave = () => savers.tasks.push({ lanes });
     let drag: { noteId: string; laneId: string } | null = null;
     const render = () => {
       if (!lanes) return;
@@ -809,14 +839,17 @@ export function openRoom(ctx: RoomCtx, channel: string) {
       scheduleSave();
       render();
     });
-    getBoard("tasks")
-      .then((r) => {
-        const stored = r?.board?.data?.lanes;
-        lanes = Array.isArray(stored) && stored.length ? stored : defaultLanes();
+    savers.tasks.load()
+      .then((data) => {
+        // No lanes at all is a board nobody saved yet; anything else has to be one.
+        const stored = (data as { lanes?: Lane[] } | undefined)?.lanes ?? [];
+        if (!Array.isArray(stored)) throw new Error("not a board");
+        lanes = stored.length ? stored : defaultLanes();
         render();
       })
-      .catch(() => { lanes = defaultLanes(); boardError("could not load the board — changes stay in this tab"); render(); });
-    boardCleanup = () => { if (saveTimer) clearTimeout(saveTimer); };
+      // Not read, or not a board we can draw: either way nobody edits it.
+      .catch(() => { lanes = null; body.firstElementChild!.textContent = LOAD_FAILED; });
+    boardCleanup = flushBoards;
   }
 
   // The right office whiteboard: embedded draw.io (diagrams.net). The diagram
@@ -826,26 +859,28 @@ export function openRoom(ctx: RoomCtx, channel: string) {
     el("boardModal").innerHTML = boardShell("✏️ Sketch board");
     const body = el("boardBody");
     body.innerHTML = `<iframe class="drawFrame" src="${EMBED_URL}" title="draw.io sketch board"></iframe>`;
-    boardError("Loading the sketch board…");
+    const loading = "Loading the sketch board…";
+    boardError(loading);
     const frame = body.querySelector("iframe")!;
-    const xmlPromise = getBoard("drawing").then((r) => r?.board?.data?.xml ?? "").catch(() => "");
-    let saveTimer: ReturnType<typeof setTimeout> | null = null;
+    const xmlPromise = savers.drawing.load().then((data) => {
+      const xml = (data as { xml?: string } | undefined)?.xml ?? "";
+      if (typeof xml !== "string") throw new Error("not a drawing");
+      return xml;
+    });
+    xmlPromise.catch(() => { if (frame.isConnected) { frame.remove(); boardError(LOAD_FAILED); } });
     const post = (m: object) => frame.contentWindow?.postMessage(JSON.stringify(m), EMBED_ORIGIN);
-    const save = (xml: unknown) => {
-      if (typeof xml !== "string") return;
-      if (saveTimer) clearTimeout(saveTimer);
-      saveTimer = setTimeout(() => {
-        saveBoard("drawing", { xml })
-          .then(() => boardError(null))
-          .catch(() => boardError("save failed — will retry on the next stroke"));
-      }, 1200);
-    };
+    const save = (xml: unknown) => { if (typeof xml === "string") savers.drawing.push({ xml }); };
     const onMsg = (e: MessageEvent) => {
       if (e.origin !== EMBED_ORIGIN || typeof e.data !== "string") return;
       let msg;
       try { msg = JSON.parse(e.data); } catch { return; }
       if (msg.event === "init") {
-        void xmlPromise.then((xml) => { post({ action: "load", autosave: 1, xml: xml || "" }); boardError(null); });
+        xmlPromise.then((xml) => {
+          if (!frame.isConnected) return; // closed while it loaded
+          post({ action: "load", autosave: 1, xml });
+          // Only its own line: a save that failed has to stay readable.
+          if (el("boardError").textContent === loading) boardError(null);
+        }, () => { /* said above, and the editor is gone */ });
       } else if (msg.event === "autosave") save(msg.xml);
       else if (msg.event === "save") { save(msg.xml); post({ action: "status", modified: false }); }
       else if (msg.event === "exit") closeBoard();
@@ -853,7 +888,7 @@ export function openRoom(ctx: RoomCtx, channel: string) {
     window.addEventListener("message", onMsg);
     boardCleanup = () => {
       window.removeEventListener("message", onMsg);
-      if (saveTimer) clearTimeout(saveTimer);
+      flushBoards();
     };
   }
 
@@ -938,6 +973,7 @@ export function openRoom(ctx: RoomCtx, channel: string) {
     ctx.setFrames(null);
     ctx.send({ t: "room.leave", d: { channel } });
     boardCleanup?.();
+    for (const [key, s] of boardSavers) if (s.idle) boardSavers.delete(key);
     if (recorder) { clearInterval(recorder.timer); recorder.ctrl.cancel(); }
     wallAudio?.pause();
     for (const url of audioUrls.values()) URL.revokeObjectURL(url);

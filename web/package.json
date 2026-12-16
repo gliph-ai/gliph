@@ -10,7 +10,7 @@
     "dev": "npm run core && vite --port 5184 --strictPort",
     "build": "npm run core && tsc --noEmit && vite build && npm run check",
     "preview": "vite preview --port 5184 --strictPort",
-    "check": "node --experimental-strip-types scripts/check-render.mjs && node scripts/contrast.mjs"
+    "check": "node --experimental-strip-types scripts/check-render.mjs && node scripts/contrast.mjs && node --experimental-strip-types scripts/check-board-saver.mjs"
   },
   "devDependencies": {
     "pixelarticons": "2.4.1",

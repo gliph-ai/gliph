@@ -1089,6 +1089,8 @@ export class Client {
       log: (cid: string, limit: number) => JSON.parse(this.core.roomLog(cid, limit)) as EventRow[],
       quiet: () => this.snap.rooms.find((r) => r.channel === this.active)?.you_quiet ?? false,
       run: (name: string, args: string) => this.runCommand(name, args),
+      // For what goes wrong after the room has closed.
+      notice: (text: string) => this.notice(text, "error"),
       // Anything the core changed: new messages (decrypted, quiet lines and
       // all), a quiet toggle, a fresh occupancy snapshot. The room re-reads
       // rather than parsing frames itself, which is what keeps it out of the
