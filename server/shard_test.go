@@ -629,6 +629,9 @@ func TestASingleTeamIsAdoptedByTheShard(t *testing.T) {
 	if err := sh.EnsureTeam("front", "elsewhere.gliph.chat"); err == nil {
 		t.Fatal("a team on record at another address was taken as this one")
 	}
+	if got := sh.tenantFor("orchard.gliph.chat/ops").Name; got != "ops" {
+		t.Errorf("the adopted team is named %q, want ops", got)
+	}
 	if sh.tenantFor("gliph.chat") == nil {
 		t.Fatal("the front team is not served")
 	}
