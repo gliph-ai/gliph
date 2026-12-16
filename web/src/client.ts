@@ -449,6 +449,10 @@ export class Client {
     if (!res.ok) return { teams: 0, entered: 0, failed: "", hosts: [] };
     const { servers = [] } = (await res.json()) as { servers?: { slug: string; host: string; status: string }[] };
     const before = this.core.activeServer();
+    const putBack = (h: string) => {
+      const e = this.servers().list.find((x) => x.host === h);
+      if (e) this.dispatch(this.core.addServer(e.host, e.token, e.nick));
+    };
     const proto = new URL(a.control).protocol;
     let failed = "";
     let entered = 0;
@@ -480,7 +484,12 @@ export class Client {
         if (r.status === 401 && had?.token) throw new Error("sign in with its password once more to link it");
         const rb = (await r.json().catch(() => null)) as { token?: string; user?: { nick?: string }; error?: string } | null;
         if (!r.ok || !rb?.token) throw new Error(rb?.error ?? "could not sign on");
+        // Adding a team makes it the active one. With a session on screen, go
+        // back at once: this also runs in the background (renew), where the
+        // tab may be switched before the next team answers.
+        const on = this.token ? this.core.activeServer() : "";
         this.dispatch(this.core.addServer(host, rb.token, rb.user?.nick ?? ""));
+        if (on) putBack(on);
         if (!a.done.includes(host)) a.done.push(host);
         entered++;
         hosts.push(host);
@@ -488,19 +497,20 @@ export class Client {
         failed = `${t.host}: ${err instanceof Error ? err.message : "could not sign on"}`;
       }
     }
-    saveAccount(a);
+    // Signed out of the account meanwhile: it stays signed out.
+    if (loadAccount()?.token === a.token) saveAccount(a);
     this.core.setKeyGroup(JSON.stringify(a.done));
-    // Back to the tab that was on screen, with its token as it is now (this
-    // sync may have renewed it).
-    const now = this.servers().list.find((e) => e.host === before);
-    if (now) this.dispatch(this.core.addServer(now.host, now.token, now.nick));
     if (this.token) void this.watchOthers();
+    else putBack(before);
     return { teams: servers.length, entered, failed, hosts };
   }
 
   /** Live connections to the team tabs not on screen (watch.ts). */
   private watchers = new Map<string, Watcher>();
   private watchRetry: ReturnType<typeof setTimeout> | null = null;
+  /** Tokens a team has refused: watching with one again only ends again. */
+  private ended = new Set<string>();
+  private renewing: Promise<unknown> | null = null;
   private watchedAlerts: ((a: Watched) => void)[] = [];
   onWatchedAlert(fn: (a: Watched) => void) { this.watchedAlerts.push(fn); }
 
@@ -521,7 +531,7 @@ export class Client {
       return;
     }
     for (const e of list) {
-      if (!want.has(e.host) || this.watchers.has(e.host)) continue;
+      if (!want.has(e.host) || this.watchers.has(e.host) || this.ended.has(e.token)) continue;
       const w = new Watcher(e.host, e.token, clientId(), deviceName(),
         (a) => { for (const fn of this.watchedAlerts) fn(a); },
         (host, n) => {
@@ -530,7 +540,9 @@ export class Client {
         },
         (host) => {
           this.watchers.delete(host);
+          this.ended.add(e.token);
           this.dispatch(this.core.observeServer(host, "", "", "", 0, Date.now()));
+          void this.renew(host, e.token);
         },
         (blob) => {
           // Kept by this client, and known to every other team at once, so
@@ -545,6 +557,24 @@ export class Client {
       this.watchers.set(e.host, w);
       w.start(device, loadAccount()?.done ?? []);
     }
+  }
+
+  /** A background team ended its session. The gliph account signs on again,
+   *  and the sync starts a new watcher; without one, say who needs a sign-in.
+   *  The second try is for an account server that was restarting. */
+  private async renew(host: string, dead: string) {
+    for (const wait of [0, 60_000]) {
+      if (wait) await new Promise((r) => setTimeout(r, wait));
+      if (loadAccount()) {
+        this.renewing ??= this.syncTeams().catch(() => {}).finally(() => { this.renewing = null; });
+        await this.renewing;
+      }
+      const e = this.servers().list.find((x) => x.host === host);
+      if (e?.token !== dead) return; // renewed, or no longer a tab
+      if (!loadAccount()) break;
+    }
+    const e = this.servers().list.find((x) => x.host === host);
+    this.notice(`${e?.name || host} signed you out. Open its tab and sign in to get its alerts again`, "error");
   }
 
   /** Put another server on screen. The socket goes with it — one server, one
