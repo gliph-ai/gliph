@@ -788,6 +788,11 @@ func cmdMsg(c *Ctx) error {
 	// the channel existed on their screen was read but never announced.
 	c.Srv.PushState(c.User.ID)
 	c.Srv.PushState(u.ID)
+	// The device that typed /msg goes to the conversation; the user's other
+	// devices only learn it exists.
+	if c.Conn != nil {
+		c.Conn.Send(Frame{T: "channel.open", D: map[string]any{"channel": ch.ID}})
+	}
 	// No text opens the conversation and says nothing — a click on @nick.
 	if body != "" {
 		return c.Srv.Post(ch, &Event{Kind: "message", Actor: c.User.Nick, Body: body}, "")

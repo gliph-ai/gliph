@@ -966,6 +966,14 @@ impl Client {
                 self.gum.put_menu(&f.str("item"), actions);
             }
 
+            // The server opened a channel for this device's own command
+            // (`/msg`): go there. It follows the state that lists it.
+            "channel.open" => {
+                let cid = f.str("channel");
+                if self.channels.iter().any(|c| c.id == cid) {
+                    fx.extend(self.set_active(&cid));
+                }
+            }
             "notice" => {
                 self.notices.push(Notice {
                     channel: f.str("channel"),

@@ -1558,3 +1558,22 @@ fn a_waiting_device_is_told_which_device_to_approve_from() {
     );
 }
 
+
+#[test]
+fn msg_switches_to_the_conversation_the_server_opens() {
+    let mut c = seated();
+    c.handle_frame(&vault("open", &["u_1"]), NOW);
+    c.set_active("c_9");
+    c.submit("/msg dana hi");
+    let dm = json!({"t":"state","d":{"channels":[
+        {"id":"c_9","name":"vault","modes":"nt","history":"open","role":"op","seq":0,"members":[]},
+        {"id":"c_dm","name":"dana","is_dm":true,"modes":"nt","history":"open","role":"member","seq":0,"members":[]}
+    ]}}).to_string();
+    c.handle_frame(&dm, NOW);
+    assert_eq!(c.active, "c_9", "a state frame alone moves nobody");
+    c.handle_frame(&json!({"t":"channel.open","d":{"channel":"c_dm"}}).to_string(), NOW);
+    assert_eq!(c.active, "c_dm");
+    // A channel this device has not been told about is not a place to go.
+    c.handle_frame(&json!({"t":"channel.open","d":{"channel":"c_nope"}}).to_string(), NOW);
+    assert_eq!(c.active, "c_dm");
+}

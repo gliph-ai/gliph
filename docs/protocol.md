@@ -83,6 +83,7 @@ joins a channel), the server pushes `commands` again to every affected client.
 | `events` | `{"channel":"c_1","events":[{...}],"more":false}` |
 | `event` | a single live event |
 | `notice` | `{"channel":"c_1","level":"info\|error","text":"..."}` — ephemeral, not in the log |
+| `channel.open` | `{"channel":"c_1"}`: sent only to the connection whose `/msg` opened a DM, after the `state` that lists it. That device switches to the channel |
 | `error` | `{"code":"...","message":"..."}` |
 | `client.update` | `{}` — `/update` ran on this connection: check for a newer build, install it, restart. Only the connection that asked. Clients without an updater (browser, phone) say so and do nothing. |
 | `motd` | `{"motd":{...}\|null}` — the operator saved a new message of the day; same shape as `hello.server.motd`. Pushed to everyone, so an announcement does not wait for each client's next reconnect. |

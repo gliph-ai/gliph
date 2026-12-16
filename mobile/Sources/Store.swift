@@ -232,10 +232,6 @@ final class Store: ObservableObject {
         // markActiveRead never says Changed, so this does not re-enter refresh.
         if foreground { run(core.markActiveRead()) }
         snap = decode(Snapshot.self, from: core.snapshot(), or: Snapshot())
-        if !pendingDm.isEmpty, let dm = snap.channels.first(where: { $0.is_dm && $0.name == pendingDm }) {
-            pendingDm = ""
-            setActive(dm.id)
-        }
         rows = decode([EventRow].self, from: core.events(cid: snap.active), or: [])
         surface = decode(Surface.self, from: core.surface(), or: Surface())
         servers = decode(ServerList.self, from: core.serversJson(), or: ServerList())
@@ -246,15 +242,12 @@ final class Store: ObservableObject {
     func submit(_ text: String) { run(core.submit(text: text)) }
 
     /// A tap on @nick: switch to that DM, opening one first if there is none.
-    /// The server answers `/msg nick` with a fresh channel list; the switch
-    /// happens in refresh() when the conversation shows up in it.
-    private var pendingDm = ""
+    /// The core switches to a DM that `/msg nick` opened once the server lists it.
     func openDm(_ nick: String) {
         guard !nick.isEmpty, nick != snap.user?.nick else { return }
         if let dm = snap.channels.first(where: { $0.is_dm && $0.name == nick }) {
             return setActive(dm.id)
         }
-        pendingDm = nick
         submit("/msg \(nick)")
     }
     func setActive(_ cid: String) { run(core.setActive(cid: cid)) }
