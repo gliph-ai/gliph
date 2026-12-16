@@ -73,12 +73,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         Store.foreground = false
+        Store.stopWatchers()
         super.onStop()
     }
 
-    /** Tapping a notification opens the conversation it came from. */
+    /** Tapping a notification opens the conversation it came from, on the
+     *  team it came from. */
     private fun fromNotification(i: Intent) {
-        i.getStringExtra("channel")?.let { Store.openFromNotification(it); i.removeExtra("channel") }
+        i.getStringExtra("channel")?.let {
+            Store.openFromNotification(it, i.getStringExtra("server").orEmpty())
+            i.removeExtra("channel")
+        }
     }
 
     /** A file from the picker, or an image from the clipboard. */

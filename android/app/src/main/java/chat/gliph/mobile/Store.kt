@@ -41,6 +41,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.gliph_core.Core
 import java.io.File
@@ -105,6 +106,9 @@ object Store {
 
     private const val KEY_DEVICE = "gliph.device"
     private const val KEY_SERVERS = "gliph.servers"
+    /** The gliph account behind an org's teams: {control, token, done[]}, as
+     *  web/src/client.ts keeps it. With the secrets: the token opens every team. */
+    private const val KEY_ACCOUNT = "gliph.account"
 
     val pinnedServer: String get() = BuildConfig.GLIPH_SERVER
     val hasPinnedServer get() = pinnedServer.isNotEmpty()
@@ -118,6 +122,8 @@ object Store {
         Themes.prefs = prefs
         theme = Themes.named(prefs.getString("gliph.theme", "") ?: "")
         core.restoreServers(prefs.getString(KEY_SERVERS, "") ?: "")
+        // Teams one gliph account entered share a signing key (Watch.kt).
+        core.setKeyGroup(JSONArray(loadAccount()?.done ?: emptyList<String>()).toString())
 
         // The registry is the source of truth for where we are and what token
         // gets us in; the session is downstream of it.
@@ -136,6 +142,9 @@ object Store {
         tickEvery(60_000) { scope.launch { pollServers() } }
         scope.launch { pollServers() }
         if (signedIn) connect()
+        // Signed in already, a team the account joined since appears as a tab;
+        // a session that ended is entered again.
+        if (loadAccount() != null) scope.launch { runCatching { syncTeams() } }
     }
 
     private fun tickEvery(ms: Long, f: () -> Unit) {
@@ -156,9 +165,12 @@ object Store {
         for (effect in Effect.list(json)) {
             when (effect) {
                 is Effect.Send -> socket?.send(effect.json)
-                is Effect.Persist ->
+                is Effect.Persist -> {
                     if (effect.secret) Secrets.write(effect.key, effect.value)
                     else prefs.edit().putString(effect.key, effect.value).apply()
+                    // A key this connection set up reaches the team connections at once.
+                    if (effect.secret && effect.key == "gliph.device") watchers.values.forEach { it.merge(effect.value) }
+                }
                 is Effect.Forget ->
                     if (effect.secret) Secrets.delete(effect.key)
                     else prefs.edit().remove(effect.key).apply()
@@ -193,6 +205,10 @@ object Store {
         // Mark before decoding, so the snapshot already shows the badge gone.
         if (foreground) run(core.markActiveRead())
         snap = decode("snapshot", core.snapshot(), Snapshot(), Snapshot::of)
+        if (pendingOpen.isNotEmpty()) {
+            if (now() > pendingUntil) pendingOpen = ""
+            else snap.channels.firstOrNull { it.id == pendingOpen }?.let { pendingOpen = ""; setActive(it.id) }
+        }
         if (pendingDm.isNotEmpty()) {
             snap.channels.firstOrNull { it.isDm && it.name == pendingDm }?.let {
                 pendingDm = ""
@@ -325,6 +341,8 @@ object Store {
     /** The core owns the session; this owns the request. */
     suspend fun signIn(server: String, nick: String, password: String) {
         adopt(server, post(server, "/api/login", mapOf("nick" to nick, "password" to password)))
+        // Signed in with a password: a saved gliph account links this team now.
+        if (loadAccount() != null) scope.launch { runCatching { syncTeams() } }
     }
 
     suspend fun register(server: String, nick: String, email: String, password: String, invite: String) {
@@ -343,7 +361,9 @@ object Store {
 
     fun startSolo(nick: String) = run(core.startSolo(nick, "nearby"))
 
-    fun signOut() {
+    /** `chosen`: the person signed out, rather than the team ending the
+     *  session. Only a choice signs the gliph account out too. */
+    fun signOut(chosen: Boolean = true) {
         closed = true
         Push.unregister()
         api("/api/logout")?.let { url ->
@@ -354,11 +374,16 @@ object Store {
         socket?.cancel(); socket = null
         mesh?.stop(); mesh = null
         val leaving = core.activeServer()
+        // Entered with the gliph account, the account signs out too, or the
+        // next start signs straight back in. The other tabs keep their sessions.
+        if (chosen && loadAccount()?.done?.contains(leaving) == true) Secrets.delete(KEY_ACCOUNT)
         run(core.logout())
         // Signing out of one server is not signing out of the product.
         run(core.forgetServer(leaving))
         closed = false
         servers.list.firstOrNull { it.host == servers.active }?.let { switchTo(it.host, force = true) }
+        // An account team whose session ended is entered again.
+        if (!chosen && loadAccount()?.done?.contains(leaving) == true) scope.launch { runCatching { syncTeams() } }
     }
 
     // ---- servers (the switcher) ----
@@ -377,6 +402,7 @@ object Store {
         run(core.switchServer(host, cache, "{}"))
         connect()
         Push.register()
+        watchOthers()
     }
 
     /** Sign in on another server without disturbing the one on screen. `post`
@@ -386,6 +412,228 @@ object Store {
         val r = post(host, "/api/login", mapOf("nick" to nick, "password" to password))
         run(core.addServer(host, r.optString("token"), r.optJSONObject("user")?.optString("nick") ?: ""))
         switchTo(host, force = true)
+        if (loadAccount() != null) scope.launch { runCatching { syncTeams() } }
+    }
+
+    // ---- the gliph account (docs/control.md "Signing in with a gliph account") ----
+
+    class Account(val control: String, val token: String, val done: MutableList<String>)
+
+    fun loadAccount(): Account? = runCatching {
+        val o = JSONObject(Secrets.read(KEY_ACCOUNT) ?: return null)
+        val done = o.optJSONArray("done") ?: JSONArray()
+        Account(o.getString("control"), o.getString("token"),
+            MutableList(done.length()) { done.getString(it) }).takeIf { it.control.isNotEmpty() && it.token.isNotEmpty() }
+    }.getOrNull()
+
+    private fun saveAccount(a: Account) = Secrets.write(KEY_ACCOUNT,
+        JSONObject().put("control", a.control).put("token", a.token).put("done", JSONArray(a.done)).toString())
+
+    /** Where the server at this address signs in gliph accounts, or "" for
+     *  one that has none, as every self-hosted one. */
+    /** The address's control plane, "" when it has none (it said so, or has
+     *  no such route), null when it could not be asked. */
+    suspend fun controlURL(server: String): String? {
+        val (code, body) = call(core.normaliseServer(server) + "/api/control")
+        return when (code) {
+            404 -> ""
+            200 -> body?.optString("url").orEmpty().trimEnd('/')
+            else -> null
+        }
+    }
+
+    /** Sign in with a gliph account: every team it is in becomes a tab.
+     *  Returns false when the address still needs its emailed code. */
+    suspend fun accountSignIn(email: String, password: String, server: String): Boolean {
+        val control = (controlURL(server) ?: throw Fail("could not reach the server"))
+            .ifEmpty { throw Fail("this server has no gliph accounts. Sign in with a nick") }
+        val (code, body) = call("$control/api/login", "POST", body = JSONObject().put("email", email).put("password", password))
+        val token = body?.optString("token").orEmpty()
+        if (code != 200 || token.isEmpty()) throw Fail(body?.optString("error")?.ifEmpty { null } ?: "could not sign in")
+        saveAccount(Account(control, token, mutableListOf()))
+        if (body?.optJSONObject("account")?.optBoolean("verified", true) == false) return false
+        enterTeams()
+        return true
+    }
+
+    /** A new gliph account: its mail carries the code accountVerify takes. */
+    suspend fun accountSignUp(email: String, password: String, server: String): Boolean {
+        val control = (controlURL(server) ?: throw Fail("could not reach the server"))
+            .ifEmpty { throw Fail("this server has no gliph accounts") }
+        val (code, body) = call("$control/api/signup", "POST", body = JSONObject().put("email", email).put("password", password))
+        if (code !in 200..299) throw Fail(body?.optString("error")?.ifEmpty { null } ?: "could not create the account")
+        return accountSignIn(email, password, server)
+    }
+
+    /** Another code, for one that expired or never arrived. */
+    suspend fun accountResend() {
+        val a = loadAccount() ?: throw Fail("sign in first")
+        val (code, body) = call("${a.control}/api/verify/resend", "POST", a.token, JSONObject())
+        if (code !in 200..299) throw Fail(body?.optString("error")?.ifEmpty { null } ?: "could not send a new code")
+    }
+
+    /** The emailed code confirms the address. */
+    suspend fun accountVerify(code: String) {
+        val a = loadAccount() ?: throw Fail("sign in first")
+        val (status, body) = call("${a.control}/api/verify", "POST", a.token, JSONObject().put("code", code.trim()))
+        if (status !in 200..299) throw Fail(body?.optString("error")?.ifEmpty { null } ?: "that code did not work")
+    }
+
+    /** Enter the account's teams; throws when it can enter none. */
+    suspend fun enterTeams() {
+        val (teams, entered, failed) = syncTeams()
+        if (teams == 0) throw Fail(failed.ifEmpty { "you are in no team yet. Ask an admin to add you" })
+        if (entered == 0) throw Fail(failed.ifEmpty { "could not sign on to your teams" })
+    }
+
+    /** The account's teams, as tabs: a team not signed in to yet is entered
+     *  by single sign-on; one signed in to with a password is linked once, by
+     *  sending that session along. The tab on screen stays on screen.
+     *  Returns (teams, entered, the last failure). */
+    suspend fun syncTeams(): Triple<Int, Int, String> {
+        val a = loadAccount() ?: return Triple(0, 0, "")
+        val (code, body) = call("${a.control}/api/servers", bearer = a.token)
+        if (code == 401) {
+            Secrets.delete(KEY_ACCOUNT)
+            return Triple(0, 0, "signed out of your gliph account")
+        }
+        val list = body?.optJSONArray("servers")
+        if (code != 200 || list == null) return Triple(0, 0, "")
+        val before = core.activeServer()
+        val scheme = a.control.substringBefore("://")
+        var failed = ""
+        var entered = 0
+        for (i in 0 until list.length()) {
+            val t = list.optJSONObject(i) ?: continue
+            if (t.optString("status") == "suspended") continue
+            val host = core.normaliseServer("$scheme://${t.optString("host")}")
+            var had = ServerList.of(core.serversJson()).list.firstOrNull { it.host == host }
+            if (had != null && had.token.isNotEmpty() && host in a.done) {
+                // Entered before: keep that session while the team still takes it.
+                if (call("$host/api/me", bearer = had.token).first != 401) { entered++; continue }
+                had = null
+            }
+            try {
+                val slug = java.net.URLEncoder.encode(t.optString("slug"), "UTF-8")
+                val (sc, sb) = call("${a.control}/api/servers/$slug/sso", "POST", a.token, JSONObject())
+                val assertion = sb?.optString("assertion").orEmpty()
+                if (sc != 200 || assertion.isEmpty()) throw Fail(sb?.optString("error")?.ifEmpty { null } ?: "could not sign on")
+                // A tab signed in with a password is only ever linked, never
+                // replaced: if its session has ended, it waits for the password.
+                val link = had?.token.orEmpty()
+                val (rc, rb) = call("$host/api/sso", "POST", link,
+                    JSONObject().put("assertion", assertion).put("link", link.isNotEmpty()))
+                if (rc == 401 && link.isNotEmpty()) throw Fail("sign in with its password once more to link it")
+                val token = rb?.optString("token").orEmpty()
+                if (rc != 200 || token.isEmpty()) throw Fail(rb?.optString("error")?.ifEmpty { null } ?: "could not sign on")
+                // Signed out of the account while this ran: nothing it found applies.
+                if (loadAccount()?.token != a.token) return Triple(0, 0, "")
+                // Adding makes it the active entry; the tab on screen (maybe one
+                // picked while this ran) stays the active one.
+                val shown = core.activeServer()
+                run(core.addServer(host, token, rb?.optJSONObject("user")?.optString("nick").orEmpty()))
+                if (shown.isNotEmpty()) core.preferServer(shown)
+                if (host !in a.done) a.done.add(host)
+                entered++
+            } catch (e: Fail) {
+                failed = "${t.optString("host")}: ${e.message}"
+            }
+        }
+        if (loadAccount()?.token != a.token) return Triple(0, 0, "")
+        saveAccount(a)
+        core.setKeyGroup(JSONArray(a.done).toString())
+        // Back to the tab that was on screen, with its token as it is now.
+        val shown = core.activeServer().ifEmpty { before }
+        ServerList.of(core.serversJson()).list.firstOrNull { it.host == shown }
+            ?.let {
+                run(core.addServer(it.host, it.token, it.nick))
+                // Its session was renewed: the connection on screen takes the new one.
+                if (it.token != core.token()) switchTo(it.host, force = true)
+            }
+        // Nothing was on screen: the first team entered is.
+        if (core.token().isEmpty() && core.activeServer().isNotEmpty()) switchTo(core.activeServer(), force = true)
+        refresh()
+        if (core.token().isNotEmpty()) { Push.register(); watchOthers() }
+        return Triple(list.length(), entered, failed)
+    }
+
+    /** A request with no session attached unless `bearer` names one: no
+     *  team's token goes anywhere but its own team. (0, null) when unreachable. */
+    private suspend fun call(url: String, method: String = "GET", bearer: String = "", body: JSONObject? = null): Pair<Int, JSONObject?> {
+        val req = runCatching {
+            Request.Builder().url(url)
+                .apply { if (bearer.isNotEmpty()) header("Authorization", "Bearer $bearer") }
+                .method(method, body?.toString()?.toRequestBody("application/json".toMediaType()))
+                .build()
+        }.getOrElse { throw Fail("that is not an address") }
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                http.newCall(req).execute().use { r -> r.code to runCatching { JSONObject(r.body?.string() ?: "") }.getOrNull() }
+            }.getOrDefault(0 to null)
+        }
+    }
+
+    // ---- watchers: a live socket per team tab not on screen (Watch.kt) ----
+
+    private val watchers = HashMap<String, Watcher>()
+    /** Team sessions a watcher was refused with: not tried again until the
+     *  team's token changes (a new sign-in or sign-on). */
+    private val refused = HashSet<String>()
+    /** On briefly after a push wake; in front, watchers run anyway. */
+    private var watching = false
+    private var deviceWait = false
+
+    /** One watcher per signed-in team that is not on screen; none for the one
+     *  that is, which has the main socket. */
+    fun watchOthers(eager: Boolean = false) {
+        if (!watching && !foreground) return
+        val list = ServerList.of(core.serversJson())
+        val want = list.list.filter { it.token.isNotEmpty() && it.host != list.active && it.token !in refused }
+            .associateBy { it.host }
+        // Gone, on screen now, or signed in again with a new token: replaced.
+        watchers.entries.removeAll { (h, w) -> (want[h]?.token != w.token).also { if (it) w.stop() } }
+        if (want.isEmpty()) return
+        // No device key yet: the client on screen makes it first. A watcher
+        // would make one of its own and could not keep it.
+        val device = Secrets.read(KEY_DEVICE).orEmpty()
+        if (device.isEmpty()) {
+            if (!deviceWait) { deviceWait = true; main.postDelayed({ deviceWait = false; watchOthers(eager) }, 3000) }
+            return
+        }
+        val group = loadAccount()?.done ?: emptyList()
+        for (e in want.values) {
+            if (e.host in watchers) continue
+            val w = Watcher(e.host, e.token, http, prefs, main,
+                onAlert = { w, a -> notify(a, w.host, w.channelName(a.channel)) },
+                onUnread = { host, n -> run(core.observeServer(host, "", "", "", n, now())) },
+                onEnded = { host ->
+                    watchers.remove(host)?.let { w ->
+                        refused.add(w.token)
+                        // If the renewal below does not take (offline, say), try again in a minute.
+                        main.postDelayed({ refused.remove(w.token); watchOthers() }, 60_000)
+                    }
+                    // A team the account entered is entered again (a new token,
+                    // so a new watcher); a refused sign-on leaves it to the tab.
+                    if (loadAccount()?.done?.contains(host) == true) scope.launch { runCatching { syncTeams() } }
+                    run(core.observeServer(host, "", "", "", 0, now()))
+                },
+                onDevice = { w, blob ->
+                    // Kept here, and known to every other team at once, so they
+                    // share the key rather than each setting up its own. All of
+                    // this runs on the main thread inside one frame's handling.
+                    run(core.mergeDevice(blob))
+                    for (o in watchers.values) if (o !== w) o.merge(blob)
+                })
+            watchers[e.host] = w
+            w.start(device, group, eager)
+        }
+    }
+
+    /** In the background, like the main socket: push wakes the phone instead. */
+    fun stopWatchers() {
+        watching = false
+        watchers.values.forEach { it.stop() }
+        watchers.clear()
     }
 
     /** Refresh the bracket on every server we are NOT looking at. */
@@ -411,6 +659,15 @@ object Store {
                 m.optString("icon"), m.optLong("unread"), now()))
         }
     }
+
+    /** The socket address for a server and a session on it. */
+    fun wsUrl(base: String, token: String): String? = when {
+        base.startsWith("https://") -> "wss://" + base.removePrefix("https://")
+        base.startsWith("http://") -> "ws://" + base.removePrefix("http://")
+        else -> null
+    }?.plus("/ws?token=" + java.net.URLEncoder.encode(token, "UTF-8") +
+        // What /status names this connection: the web says web/<version>.
+        "&client=" + java.net.URLEncoder.encode("android/${BuildConfig.VERSION_NAME}", "UTF-8"))
 
     fun api(path: String): String? = core.server().trimEnd('/').takeIf { it.isNotEmpty() }?.plus(path)
 
@@ -495,14 +752,7 @@ object Store {
 
     fun connect() {
         if (core.token().isEmpty() || closed) return
-        val base = core.server()
-        val url = when {
-            base.startsWith("https://") -> "wss://" + base.removePrefix("https://")
-            base.startsWith("http://") -> "ws://" + base.removePrefix("http://")
-            else -> return
-        } + "/ws?token=" + java.net.URLEncoder.encode(core.token(), "UTF-8") +
-            // What /status names this connection: the web says web/<version>.
-            "&client=" + java.net.URLEncoder.encode("android/${BuildConfig.VERSION_NAME}", "UTF-8")
+        val url = wsUrl(core.server(), core.token()) ?: return
         socket?.cancel()
         val req = runCatching { Request.Builder().url(url).build() }.getOrNull() ?: return
         lateinit var ws: WebSocket
@@ -515,7 +765,10 @@ object Store {
                 }
             }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                main.post { if (socket === ws) dropped() }
+                // The upgrade refused the token: redialling would loop forever.
+                // signOut(chosen = false) also enters an account team again.
+                val refusedToken = response?.code == 401
+                main.post { if (socket === ws) { if (refusedToken) signOut(chosen = false) else dropped() } }
             }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 main.post { if (socket === ws) dropped() }
@@ -541,6 +794,12 @@ object Store {
     fun wake() {
         if (socket == null) connect() else run(core.wake())
         refresh()
+        // Every team catches up, not only the one on screen: the push may
+        // have come from any of them.
+        watching = true
+        watchers.values.forEach { it.wake() }
+        watchOthers(eager = !foreground)
+        if (!foreground) main.postDelayed({ if (!foreground) stopWatchers() }, 30_000)
     }
 
     // ---- nearby mesh ----
@@ -575,16 +834,18 @@ object Store {
 
     /** The core decided this is worth announcing. Here we decide whether the
      *  user can already see it: an alert for the channel on screen is noise. */
-    private fun notify(a: Effect.Alert) {
-        if (a.channel == snap.active && foreground) return
-        val room = "#${channel(a.channel)?.name ?: ""}"
+    private fun notify(a: Effect.Alert, host: String = "", chanName: String? = null) {
+        if (host.isEmpty() && a.channel == snap.active && foreground) return
+        // From a team tab not on screen: the title says which team.
+        val team = if (host.isEmpty()) "" else " · " + (servers.list.firstOrNull { it.host == host }?.label ?: host)
+        val room = "#${chanName ?: channel(a.channel)?.name ?: ""}$team"
         val title = when {
-            a.isDm -> a.nick
+            a.isDm -> a.nick + team
             a.event == "mention" -> "${a.nick} tagged you in $room"
             else -> "${a.nick} in $room"
         }
-        val open = PendingIntent.getActivity(ctx, a.channel.hashCode(),
-            Intent(ctx, MainActivity::class.java).putExtra("channel", a.channel)
+        val open = PendingIntent.getActivity(ctx, (host + a.channel).hashCode(),
+            Intent(ctx, MainActivity::class.java).putExtra("channel", a.channel).putExtra("server", host)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         // A tag or a DM is addressed to you by name: it gets the channel that
@@ -601,5 +862,16 @@ object Store {
         }.onFailure { Log.w("gliph", "notify: $it") }
     }
 
-    fun openFromNotification(channel: String) = setActive(channel)
+    /** A notification from another team switches to it, then opens the
+     *  channel once its channels have arrived (refresh() does that part). */
+    private var pendingOpen = ""
+    private var pendingUntil = 0L
+    fun openFromNotification(channel: String, server: String = "") {
+        if (server.isEmpty() || server == core.activeServer()) return setActive(channel)
+        // A team signed out of since: nothing to open.
+        if (ServerList.of(core.serversJson()).list.none { it.host == server && it.token.isNotEmpty() }) return
+        pendingOpen = channel
+        pendingUntil = now() + 15_000
+        switchTo(server)
+    }
 }

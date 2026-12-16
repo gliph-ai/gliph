@@ -80,7 +80,7 @@ fun UnreadBracket(n: Int) {
 @Composable
 fun ServerStrip(onSheet: () -> Unit) {
     val others = Store.servers.list.filter { it.host != Store.servers.active }
-    val here = Store.activeServer?.name?.ifEmpty { null } ?: Store.snap.serverName
+    val here = Store.activeServer?.name?.ifEmpty { null } ?: Store.snap.serverName.ifEmpty { Store.activeServer?.label ?: "" }
     // Nearby only, with no server at all: nothing to name, nowhere to switch.
     if (here.isEmpty() && others.isEmpty()) return
     Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -130,7 +130,7 @@ fun ServersView(close: () -> Unit) {
                     ServerAvatar(e, 36)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(e.name.ifEmpty { e.shortHost }, style = Face.mono(13.5f, FontWeight.Bold), color = t.text)
+                        Text(e.label, style = Face.mono(13.5f, FontWeight.Bold), color = t.text)
                         Text(if (e.nick.isEmpty()) e.shortHost else "${e.shortHost} · <${e.nick}>", style = Face.mono(10.5f),
                             color = t.muted, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                     }

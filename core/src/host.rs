@@ -646,6 +646,9 @@ mod ffi {
         pub fn add_server(&self, host: String, token: String, nick: String) -> String {
             self.inner.add_server(&host, &token, &nick)
         }
+        pub fn prefer_server(&self, host: String) -> bool {
+            self.inner.prefer_server(&host)
+        }
         pub fn forget_server(&self, host: String) -> String {
             self.inner.forget_server(&host)
         }

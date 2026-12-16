@@ -52,6 +52,8 @@ struct GliphApp: App {
                     // Coming back after iOS suspended the socket: the only
                     // honest assumption is that we missed something.
                     store.foreground = new == .active
+                    // The other teams' sockets stop like the main one does.
+                    if new == .background { store.sleep() }
                     if new == .active, store.signedIn {
                         store.wake()
                         // Cheap when nothing changed (send dedupes by token),
@@ -135,9 +137,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     /// Tapping a notification opens the conversation it came from.
     func userNotificationCenter(_ centre: UNUserNotificationCenter,
                                 didReceive response: UNNotificationResponse) async {
-        let channel = response.notification.request.content.userInfo["channel"] as? String
+        let info = response.notification.request.content.userInfo
+        let channel = info["channel"] as? String
+        let server = info["server"] as? String ?? ""
         await MainActor.run {
-            if let channel { store?.openFromNotification(channel) }
+            if let channel { store?.openFromNotification(channel, server: server) }
         }
     }
 }

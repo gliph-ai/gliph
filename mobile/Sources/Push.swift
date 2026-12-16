@@ -19,7 +19,8 @@ import UIKit
 import UserNotifications
 
 enum Push {
-    private static var registered = ""
+    /// Team address → the OS token that team has.
+    private static var registered: [String: String] = [:]
 
     /// Ask for alerts (iOS asks once; after that the answer lives in Settings)
     /// and register for the APNs token either way. A background wake needs no
@@ -37,35 +38,40 @@ enum Push {
     }
 
     /// Called from the app delegate with the OS token. Safe on every launch:
-    /// the server upserts by token, so a rotation replaces the row.
+    /// the server upserts by token, so a rotation replaces the row. Handed to
+    /// every signed-in team, so each team wakes the phone.
     @MainActor
     static func send(_ store: Store, token: String) async {
-        guard !token.isEmpty, token != registered, !store.token.isEmpty else { return }
-        guard let url = store.api("/api/push/devices") else { return }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("Bearer \(store.token)", forHTTPHeaderField: "Authorization")
-        req.httpBody = try? JSONSerialization.data(
-            withJSONObject: ["platform": "ios", "token": token])
-        let status = (try? await URLSession.shared.data(for: req))
-            .flatMap { $0.1 as? HTTPURLResponse }?.statusCode ?? 0
-        NSLog("push: token handed to the server: HTTP \(status)")
-        if status == 200 { registered = token }
+        guard !token.isEmpty else { return }
+        for e in store.servers.list where !e.token.isEmpty && registered[e.host] != token {
+            guard let url = URL(string: e.host + "/api/push/devices") else { continue }
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue("Bearer \(e.token)", forHTTPHeaderField: "Authorization")
+            req.httpBody = try? JSONSerialization.data(
+                withJSONObject: ["platform": "ios", "token": token])
+            let status = (try? await URLSession.shared.data(for: req))
+                .flatMap { $0.1 as? HTTPURLResponse }?.statusCode ?? 0
+            NSLog("push: token handed to \(e.shortHost): HTTP \(status)")
+            if status == 200 { registered[e.host] = token }
+        }
     }
 
     /// Hand the token back on sign-out. Without this the account keeps being
     /// woken on a phone that is no longer signed into it.
+    /// The host and its session token are read before the sign-out runs: by
+    /// the time this task does, the next team is on screen.
     @MainActor
-    static func unregister(_ store: Store) async {
-        guard !registered.isEmpty, !store.token.isEmpty,
-              let url = store.api("/api/push/devices") else { return }
+    static func unregister(host: String, session: String) async {
+        guard let sent = registered[host], !session.isEmpty,
+              let url = URL(string: host + "/api/push/devices") else { return }
         var req = URLRequest(url: url)
         req.httpMethod = "DELETE"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("Bearer \(store.token)", forHTTPHeaderField: "Authorization")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: ["token": registered])
-        registered = ""
+        req.setValue("Bearer \(session)", forHTTPHeaderField: "Authorization")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["token": sent])
+        registered[host] = nil
         _ = try? await URLSession.shared.data(for: req)
     }
 }

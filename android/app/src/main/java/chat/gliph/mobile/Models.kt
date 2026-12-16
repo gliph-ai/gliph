@@ -358,8 +358,11 @@ data class ServerEntry(
     val unread: Int,
 ) {
     val shortHost get() = host.removePrefix("https://").removePrefix("http://")
+    /** Its name; until the server reports one, a team at a path
+     *  (acme.gliph.sh/ops) goes by that path, as web/src/servers.ts. */
+    val label get() = name.ifEmpty { if ('/' in shortHost) shortHost.substringAfter('/') else shortHost }
     /** Two letters for a server with no icon of its own. */
-    val monogram get() = name.ifEmpty { shortHost }.filter { it.isLetterOrDigit() }.take(2).uppercase()
+    val monogram get() = label.filter { it.isLetterOrDigit() }.take(2).uppercase()
 }
 
 data class ServerList(val list: List<ServerEntry> = emptyList(), val active: String = "") {

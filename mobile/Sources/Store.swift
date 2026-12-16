@@ -79,11 +79,14 @@ final class Store: ObservableObject {
     private static let keyCache = "gliph.cache"
     private static let keyDevice = "gliph.device"
     private static let keyServers = "gliph.servers"
+    private static let keyAccount = "gliph.account"
 
     init() {
         session = URLSession(configuration: .default)
         theme = Theme.named(UserDefaults.standard.string(forKey: "gliph.theme"))
         core.restoreServers(json: UserDefaults.standard.string(forKey: Self.keyServers) ?? "")
+        // Teams one gliph account entered share a signing key (Watch.swift).
+        core.setKeyGroup(json: Self.group(account))
 
         // An install from before the switcher is signed in to one server,
         // recorded the old way. Adopt it rather than signing everybody out.
@@ -138,11 +141,16 @@ final class Store: ObservableObject {
             Task { @MainActor in await self?.pollServers() }
         }
         Task { @MainActor in await self.pollServers() }
+        // Signed in already, a team the account joined since appears as a tab.
+        if account != nil { Task { @MainActor in _ = try? await self.syncTeams() } }
 
         ticker = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
                 self.run(self.core.tick(nowMs: now()))
+                for w in self.watchers.values { w.tick() }
+                // Cheap when nothing changed; picks up a device key made since.
+                self.watchOthers()
                 // A socket iOS quietly killed still looks open; the ping says otherwise.
                 let task = self.socket
                 // Fifteen seconds of nothing (three pings, or a dial that never
@@ -174,6 +182,8 @@ final class Store: ObservableObject {
             case .persist(let key, let value, let secret):
                 if secret { Keychain.write(key, value) }
                 else { UserDefaults.standard.set(value, forKey: key) }
+                // A key this connection set up reaches the team connections at once.
+                if secret && key == "gliph.device" { for w in watchers.values { w.merge(value) } }
 
             case .forget(let key, let secret):
                 if secret { Keychain.delete(key) }
@@ -235,7 +245,17 @@ final class Store: ObservableObject {
         rows = decode([EventRow].self, from: core.events(cid: snap.active), or: [])
         surface = decode(Surface.self, from: core.surface(), or: Surface())
         servers = decode(ServerList.self, from: core.serversJson(), or: ServerList())
+        // A notification tap on another team: its channel opens once the
+        // switched-to team's channels have arrived.
+        if let (cid, until) = pendingOpen {
+            if Date() > until { pendingOpen = nil }
+            else if snap.channels.contains(where: { $0.id == cid }) {
+                pendingOpen = nil
+                setActive(cid)
+            }
+        }
     }
+    private var pendingOpen: (String, Date)?
 
     // MARK: - what the views call
 
@@ -358,6 +378,8 @@ final class Store: ObservableObject {
         let body = ["nick": nick, "password": password]
         let r = try await post(server: server, path: "/api/login", body: body)
         adopt(server: server, response: r)
+        // Signed in with a password: a saved gliph account links this team now.
+        if account != nil { _ = try? await syncTeams() }
     }
 
     func register(server: String, nick: String, email: String, password: String,
@@ -382,9 +404,12 @@ final class Store: ObservableObject {
         run(core.startSolo(nick: nick, chan: "nearby"))
     }
 
-    func signOut() {
+    /// `chosen`: the person signed out, rather than the team ending the session
+    /// (a 401). Only a choice signs the gliph account out too.
+    func signOut(chosen: Bool = true) {
         closed = true
-        Task { await Push.unregister(self) }
+        let (leavingHost, leavingToken) = (core.activeServer(), core.token())
+        Task { await Push.unregister(host: leavingHost, session: leavingToken) }
         if let url = api("/api/logout") {
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
@@ -396,6 +421,11 @@ final class Store: ObservableObject {
         mesh?.stop()
         mesh = nil
         let leaving = core.activeServer()
+        // Entered with the gliph account, the account signs out too, or the
+        // next launch would sign straight back in. The other tabs stay.
+        if chosen, account?.done.contains(leaving) == true { account = nil }
+        // An account team whose session ended is entered again.
+        let renew = !chosen && account?.done.contains(leaving) == true
         run(core.logout())
         // Signing out of one server is not signing out of the product: the
         // entry goes, the rest of the list stays signed in.
@@ -404,6 +434,8 @@ final class Store: ObservableObject {
         if let next = servers.list.first(where: { $0.host == servers.active }) {
             switchTo(next.host, force: true)
         }
+        watchOthers()
+        if renew { Task { _ = try? await syncTeams() } }
     }
 
     // MARK: - servers (the switcher)
@@ -428,6 +460,7 @@ final class Store: ObservableObject {
         let cache = UserDefaults.standard.string(forKey: core.cacheKeyFor(server: host)) ?? ""
         run(core.switchServer(host: host, cacheJson: cache, userJson: "{}"))
         connect()
+        watchOthers()
         Task { await Push.register(self) }
     }
 
@@ -475,6 +508,235 @@ final class Store: ObservableObject {
                 unread: Int64(m["unread"] as? Int ?? 0),
                 nowMs: now()
             ))
+        }
+    }
+
+    // MARK: - the gliph account (docs/control.md)
+
+    /// The gliph account behind an org's teams: its control plane, its session
+    /// there, and the teams already entered with it. A secret, so the Keychain.
+    struct Account: Codable {
+        var control: String
+        var token: String
+        var done: [String] = []
+    }
+    private var account: Account? {
+        get { Keychain.read(Self.keyAccount).flatMap { try? JSONDecoder().decode(Account.self, from: Data($0.utf8)) } }
+        set {
+            if let newValue, let d = try? JSONEncoder().encode(newValue) {
+                Keychain.write(Self.keyAccount, String(decoding: d, as: UTF8.self))
+            } else { Keychain.delete(Self.keyAccount) }
+        }
+    }
+    private static func group(_ a: Account?) -> String {
+        (try? JSONEncoder().encode(a?.done ?? [])).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
+    }
+
+    /// A request with an explicit bearer. Status 0 is no answer at all.
+    private func call(_ url: String, body: [String: Any]? = nil, bearer: String = "",
+                      method: String = "POST") async -> (Int, [String: Any]) {
+        guard let u = URL(string: url) else { return (0, [:]) }
+        var req = URLRequest(url: u)
+        req.httpMethod = method
+        if let body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        }
+        if !bearer.isEmpty { req.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization") }
+        guard let (data, resp) = try? await session.data(for: req) else { return (0, [:]) }
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        return ((resp as? HTTPURLResponse)?.statusCode ?? 0, json)
+    }
+
+    /// Where the server at this address signs in gliph accounts, or "" for a
+    /// server that has none, as every self-hosted one.
+    /// The address's control plane, "" when it has none (it said so, or has
+    /// no such route), nil when it could not be asked.
+    func controlURL(_ server: String) async -> String? {
+        let (code, j) = await call(core.normaliseServer(host: server) + "/api/control", method: "GET")
+        if code == 404 { return "" }
+        guard code == 200 else { return nil }
+        let u = j["url"] as? String ?? ""
+        return u.hasSuffix("/") ? String(u.dropLast()) : u
+    }
+
+    enum AccountState { case signedIn, verify }
+
+    /// Every team the account is in becomes a tab, each entered by single sign-on.
+    func accountSignIn(email: String, password: String, server: String) async throws -> AccountState {
+        guard let control = await controlURL(server) else { throw Fail("could not reach the server") }
+        guard !control.isEmpty else { throw Fail("this server has no gliph accounts. Sign in with a nick") }
+        let (code, j) = await call(control + "/api/login", body: ["email": email, "password": password])
+        guard code == 200, let token = j["token"] as? String, !token.isEmpty else {
+            throw Fail(j["error"] as? String ?? "could not sign in")
+        }
+        account = Account(control: control, token: token)
+        if (j["account"] as? [String: Any])?["verified"] as? Bool == false { return .verify }
+        try await enterTeams()
+        return .signedIn
+    }
+
+    /// A new gliph account: its mail carries the code accountVerify takes.
+    func accountSignUp(email: String, password: String, server: String) async throws -> AccountState {
+        guard let control = await controlURL(server) else { throw Fail("could not reach the server") }
+        guard !control.isEmpty else { throw Fail("this server has no gliph accounts") }
+        let (code, j) = await call(control + "/api/signup", body: ["email": email, "password": password])
+        guard (200..<300).contains(code) else { throw Fail(j["error"] as? String ?? "could not create the account") }
+        return try await accountSignIn(email: email, password: password, server: server)
+    }
+
+    /// Another code, for one that expired or never arrived.
+    func accountResend() async throws {
+        guard let a = account else { throw Fail("sign in first") }
+        let (code, j) = await call(a.control + "/api/verify/resend", bearer: a.token)
+        guard (200..<300).contains(code) else { throw Fail(j["error"] as? String ?? "could not send a new code") }
+    }
+
+    /// The emailed code confirms the address.
+    func accountVerify(_ code: String) async throws {
+        guard let a = account else { throw Fail("sign in first") }
+        let (status, j) = await call(a.control + "/api/verify", body: ["code": code.trimmed], bearer: a.token)
+        guard (200..<300).contains(status) else { throw Fail(j["error"] as? String ?? "that code did not work") }
+    }
+
+    /// Enter the account's teams; throws when it can enter none.
+    func enterTeams() async throws {
+        let r = try await syncTeams()
+        if r.teams == 0 { throw Fail(r.failed.isEmpty ? "you are in no team yet. Ask an admin to add you" : r.failed) }
+        if r.entered == 0 { throw Fail(r.failed.isEmpty ? "could not sign on to your teams" : r.failed) }
+    }
+
+    /// The account's teams, as tabs: a team not signed in to yet is entered by
+    /// single sign-on. A team signed in to with a password is linked to the
+    /// account once, by sending that session along (the server checks the
+    /// email matches). The tab on screen stays on screen.
+    @discardableResult
+    func syncTeams() async throws -> (teams: Int, entered: Int, failed: String) {
+        guard var a = account else { return (0, 0, "") }
+        let (code, j) = await call(a.control + "/api/servers", bearer: a.token, method: "GET")
+        if code == 401 {
+            account = nil
+            return (0, 0, "signed out of your gliph account")
+        }
+        guard code == 200 else { return (0, 0, "") }
+        let teams = j["servers"] as? [[String: Any]] ?? []
+        let before = core.activeServer()
+        let scheme = URL(string: a.control)?.scheme ?? "https"
+        var failed = "", entered = 0
+        for t in teams where t["status"] as? String != "suspended" {
+            let slug = t["slug"] as? String ?? "", name = t["host"] as? String ?? ""
+            let host = core.normaliseServer(host: "\(scheme)://\(name)")
+            var had = decode(ServerList.self, from: core.serversJson(), or: ServerList())
+                .list.first { $0.host == host && !$0.token.isEmpty }
+            if let h = had, a.done.contains(host) {
+                // Entered before: keep that session while the team still takes it.
+                if await call(host + "/api/me", bearer: h.token, method: "GET").0 != 401 {
+                    entered += 1
+                    continue
+                }
+                had = nil
+            }
+            let slugPath = slug.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? slug
+            let (sc, sj) = await call("\(a.control)/api/servers/\(slugPath)/sso", bearer: a.token)
+            guard sc == 200, let assertion = sj["assertion"] as? String else {
+                failed = "\(name): \(sj["error"] as? String ?? "could not sign on")"
+                continue
+            }
+            // A tab signed in with a password is only ever linked, never
+            // replaced: if its session has ended, it waits for the password.
+            let link = had?.token ?? ""
+            let (rc, rj) = await call(host + "/api/sso", body: ["assertion": assertion, "link": !link.isEmpty], bearer: link)
+            if !link.isEmpty, rc == 401 || rc == 409 {
+                failed = "\(name): sign in with its password once more to link it"
+                continue
+            }
+            guard rc == 200, let token = rj["token"] as? String, !token.isEmpty else {
+                failed = "\(name): \(rj["error"] as? String ?? "could not sign on")"
+                continue
+            }
+            // Signed out of the account while this ran: nothing it found applies.
+            guard account?.token == a.token else { return (0, 0, "") }
+            let nick = (rj["user"] as? [String: Any])?["nick"] as? String ?? ""
+            // Adding makes it the active entry; the tab on screen (maybe one
+            // picked while this ran) stays the active one.
+            let shown = core.activeServer()
+            run(core.addServer(host: host, token: token, nick: nick))
+            if !shown.isEmpty { _ = core.preferServer(host: shown) }
+            if !a.done.contains(host) { a.done.append(host) }
+            entered += 1
+        }
+        guard account?.token == a.token else { return (0, 0, "") }
+        account = a
+        core.setKeyGroup(json: Self.group(a))
+        // Back to the tab that was on screen, with its token as it is now.
+        let list = decode(ServerList.self, from: core.serversJson(), or: ServerList()).list
+        let shown = core.activeServer().isEmpty ? before : core.activeServer()
+        if let now = list.first(where: { $0.host == shown }) {
+            run(core.addServer(host: now.host, token: now.token, nick: now.nick))
+            if now.token != core.token() { switchTo(now.host, force: true) }
+        } else if core.token().isEmpty, !core.activeServer().isEmpty {
+            // Nothing was on screen: open the last team entered.
+            switchTo(core.activeServer(), force: true)
+        }
+        watchOthers()
+        Task { await Push.register(self) }
+        return (teams.count, entered, failed)
+    }
+
+    // MARK: - watchers (Watch.swift)
+
+    /// Live connections to the team tabs not on screen, while the app is in front.
+    private var watchers: [String: Watcher] = [:]
+    /// Team sessions a watcher was refused with: not tried again until the
+    /// team's token changes (a new sign-in or sign-on).
+    private var refused: Set<String> = []
+    private var watching = true
+
+    /// One watcher per signed-in team that is not on screen; none for the one
+    /// that is, which has the main socket.
+    func watchOthers() {
+        let list = servers.list
+        let want = watching && !core.token().isEmpty
+            ? Set(list.filter { !$0.token.isEmpty && $0.host != servers.active }.map(\.host)) : []
+        // Gone, on screen now, or signed in again with a new token: replaced.
+        for (h, w) in watchers where !want.contains(h) || list.first(where: { $0.host == h })?.token != w.token {
+            w.stop()
+            watchers[h] = nil
+        }
+        // No device key yet: the main client makes it first. A watcher would
+        // make one of its own and could not keep it. The ticker tries again.
+        guard !want.isEmpty, let device = Keychain.read(Self.keyDevice), !device.isEmpty else { return }
+        let group = Self.group(account)
+        for e in list where want.contains(e.host) && watchers[e.host] == nil && !refused.contains(e.token) {
+            let w = Watcher(host: e.host, token: e.token)
+            w.onAlert = { [weak self] id, cid, room, nick, text, isDM, event in
+                guard let self, let team = self.servers.list.first(where: { $0.host == e.host }) else { return }
+                self.notify(id: id, channel: cid, nick: nick, text: text, isDM: isDM, event: event,
+                            team: team, roomName: room)
+            }
+            w.onUnread = { [weak self] n in
+                self?.run(self?.core.observeServer(host: e.host, name: "", nick: "", icon: "", unread: n, nowMs: now()) ?? "")
+            }
+            w.onEnded = { [weak self] in
+                guard let self else { return }
+                self.refused.insert(e.token)
+                // A team the account entered is entered again (a new token,
+                // so a new watcher); a refused sign-on leaves it to the tab.
+                if self.account?.done.contains(e.host) == true { Task { _ = try? await self.syncTeams() } }
+                // If that did not renew it (offline, say), try again in a minute.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in self?.refused.remove(e.token); self?.watchOthers() }
+                self.watchers[e.host] = nil
+                self.run(self.core.observeServer(host: e.host, name: "", nick: "", icon: "", unread: 0, nowMs: now()))
+            }
+            w.onDevice = { [weak self, weak w] blob in
+                // Kept by the Store, and known to every other team at once, so
+                // they share the key rather than each setting up its own.
+                guard let self else { return }
+                self.run(self.core.mergeDevice(blob: blob))
+                for o in self.watchers.values where o !== w { o.merge(blob) }
+            }
+            watchers[e.host] = w
+            w.start(device: device, group: group, eager: !foreground)
         }
     }
 
@@ -591,7 +853,7 @@ final class Store: ObservableObject {
                 case .failure:
                     // The upgrade refused the token (pruned, expired, signed
                     // out by an admin): redialling would loop forever.
-                    if (task.response as? HTTPURLResponse)?.statusCode == 401 { self.signOut() } else { self.dropped() }
+                    if (task.response as? HTTPURLResponse)?.statusCode == 401 { self.signOut(chosen: false) } else { self.dropped() }
                 }
             }
         }
@@ -623,7 +885,18 @@ final class Store: ObservableObject {
     /// find out what happened.
     func wake() {
         if socket == nil { connect() } else { run(core.wake()) }
+        // Every team's push wakes the phone; every team catches up.
+        watching = true
+        watchOthers()
+        for w in watchers.values { w.wake() }
         refresh()
+    }
+
+    /// The app went to the background: the watchers stop like the main socket.
+    func sleep() {
+        watching = false
+        for w in watchers.values { w.stop() }
+        watchers = [:]
     }
 
     // MARK: - nearby mesh
@@ -668,24 +941,31 @@ final class Store: ObservableObject {
 
     /// The core decided this is worth announcing. Here we decide whether the
     /// user can already see it — an alert for the channel on screen is noise.
-    private func notify(id: String, channel: String, nick: String, text: String, isDM: Bool, event: String) {
-        let looking = channel == snap.active && UIApplication.shared.applicationState == .active
+    /// `team`: set for an alert from a watcher, the team it came from.
+    private func notify(id: String, channel: String, nick: String, text: String, isDM: Bool, event: String,
+                        team: ServerEntry? = nil, roomName: String? = nil) {
+        let looking = team == nil && channel == snap.active && UIApplication.shared.applicationState == .active
         guard !looking else { return }
         let content = UNMutableNotificationContent()
-        let room = "#\(self.channel(channel)?.name ?? "")"
+        let room = "#\(roomName ?? self.channel(channel)?.name ?? "")"
         content.title = isDM ? nick : event == "mention" ? "\(nick) tagged you in \(room)" : "\(nick) in \(room)"
+        if let team { content.title += " · \(team.name.isEmpty ? team.shortHost : team.name)" }
         // A tag is addressed to you by name: it breaks through Focus modes the
         // way a highlight word, which you might have set loosely, should not.
         if event == "mention" { content.interruptionLevel = .timeSensitive }
         content.body = text
-        content.userInfo = ["channel": channel]
+        content.userInfo = ["channel": channel, "server": team?.host ?? ""]
         content.sound = .default
         UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: id, content: content, trigger: nil))
     }
 
-    func openFromNotification(_ channel: String) {
-        setActive(channel)
+    /// `server`: the team the alert came from, when it was not the one on screen.
+    func openFromNotification(_ channel: String, server: String = "") {
+        guard !server.isEmpty, server != core.activeServer(),
+              servers.list.contains(where: { $0.host == server }) else { return setActive(channel) }
+        pendingOpen = (channel, Date().addingTimeInterval(15))
+        switchTo(server)
     }
 }
 

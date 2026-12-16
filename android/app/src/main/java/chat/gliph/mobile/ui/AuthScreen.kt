@@ -1,5 +1,7 @@
 //  The sign-in screen (mobile/Sources/Views/AuthView.swift). Two doors: an
 //  account on a server, or nobody at all: nearby mode (F9) needs no account.
+//  A server with a control plane signs in gliph accounts (email + password,
+//  every team a tab); its modes are account, signup and verify, as on the web.
 
 package chat.gliph.mobile.ui
 
@@ -26,6 +28,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -48,13 +51,21 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import chat.gliph.mobile.Store
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
 fun AuthScreen() {
-    var registering by remember { mutableStateOf(false) }
+    /** login, register, account, signup or verify (web/src/ui.ts renderAuth). */
+    var mode by remember { mutableStateOf("login") }
+    /** The person picked a mode: an address probe no longer changes it. */
+    var picked by remember { mutableStateOf(false) }
+    var hasAccounts by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf("") }
+    /** A line that is news, not an error: "we sent a new code". */
+    var note by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
     /** A pinned build hides the server field; triple-tapping the logo shows it. */
     var serverShown by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
@@ -67,20 +78,65 @@ fun AuthScreen() {
     var invite by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val showServer = serverShown || !Store.hasPinnedServer
+    val registering = mode == "register"
+    val gliphAccount = mode == "account" || mode == "signup" || mode == "verify"
+
+    // Whether this address has gliph accounts, and the sign-in it offers to match.
+    LaunchedEffect(server) {
+        delay(400)
+        val s = server.trim()
+        // Unreachable says nothing either way: the form stays as it is.
+        val url = if (s.isEmpty()) "" else (runCatching { Store.controlURL(s) }.getOrNull() ?: return@LaunchedEffect)
+        hasAccounts = url.isNotEmpty()
+        if (!hasAccounts && mode in listOf("account", "signup", "verify")) mode = "login"
+        if (hasAccounts && mode == "login" && !picked) mode = "account"
+    }
+
+    fun pick(m: String) { menuOpen = false; mode = m; picked = true; err = ""; note = "" }
 
     fun go() {
-        menuOpen = false; busy = true; err = ""
+        menuOpen = false; busy = true; err = ""; note = ""
         scope.launch {
             try {
                 val s = server.trim()
                 if (s.isEmpty()) throw chat.gliph.mobile.Fail("no server address")
-                if (registering) Store.register(s, nick.trim(), email.trim(), password, invite.trim())
-                else Store.signIn(s, nick.trim(), password)
+                when (mode) {
+                    "verify" -> {
+                        // The code is spent the moment it works: from here on
+                        // the account is confirmed, in a team or not.
+                        Store.accountVerify(code)
+                        mode = "account"
+                        try { Store.enterTeams() } catch (e: Exception) { note = "your account is confirmed. ${e.message ?: ""}" }
+                    }
+                    "account" -> if (!Store.accountSignIn(email.trim(), password, s)) mode = "verify"
+                    "signup" -> if (!Store.accountSignUp(email.trim(), password, s)) mode = "verify"
+                    "register" -> Store.register(s, nick.trim(), email.trim(), password, invite.trim())
+                    else -> Store.signIn(s, nick.trim(), password)
+                }
             } catch (e: Exception) {
                 err = e.message ?: "could not sign in"
             }
             busy = false
         }
+    }
+
+    fun resend() {
+        menuOpen = false
+        scope.launch {
+            try { Store.accountResend(); err = ""; note = "we sent a new code" }
+            catch (e: Exception) { err = e.message ?: "could not send a new code" }
+        }
+    }
+
+    // The ways in that are not the one on screen.
+    val menu = when (mode) {
+        "verify" -> listOf("send a new code" to ::resend, "sign in with a gliph account" to { pick("account") })
+        "signup" -> listOf("sign in with a gliph account" to { pick("account") })
+        "account" -> listOf("create a gliph account" to { pick("signup") }, "sign in with a nick" to { pick("login") })
+        "login" -> listOfNotNull(("sign in with a gliph account" to { pick("account") }).takeIf { hasAccounts },
+            "redeem an invite" to { pick("register") })
+        else -> listOfNotNull(("sign in with a gliph account" to { pick("account") }).takeIf { hasAccounts },
+            "sign in with an account" to { pick("login") })
     }
 
     Box(Modifier.fillMaxSize().background(t.bg).clickable(indication = null, interactionSource = null) { menuOpen = false }) {
@@ -97,7 +153,13 @@ fun AuthScreen() {
                         lastTap = n
                         if (logoTaps >= 3) serverShown = true
                     })
-                Text(if (registering) "redeem your invite" else "sign in to your server",
+                Text(when (mode) {
+                    "account" -> "sign in to your teams"
+                    "signup" -> "create your gliph account"
+                    "verify" -> "enter the code we emailed you"
+                    "register" -> "redeem your invite"
+                    else -> "sign in to your server"
+                },
                     style = Face.mono(13f), color = t.muted, textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 26.dp))
 
@@ -105,14 +167,24 @@ fun AuthScreen() {
                     Label("server")
                     Field(server, { server = it; menuOpen = false }, hint = "https://chat.example.com", kind = KeyboardType.Uri)
                 }
-                Label("nick")
-                Field(nick, { nick = it; menuOpen = false })
+                if (mode == "verify") {
+                    Label("code")
+                    Field(code, { code = it; menuOpen = false }, kind = KeyboardType.Ascii, onDone = ::go)
+                } else if (gliphAccount) {
+                    Label("email")
+                    Field(email, { email = it; menuOpen = false }, kind = KeyboardType.Email)
+                } else {
+                    Label("nick")
+                    Field(nick, { nick = it; menuOpen = false })
+                }
                 if (registering) {
                     Label("email")
                     Field(email, { email = it; menuOpen = false }, kind = KeyboardType.Email)
                 }
-                Label("password")
-                Field(password, { password = it; menuOpen = false }, secure = true, onDone = if (registering) null else ::go)
+                if (mode != "verify") {
+                    Label("password")
+                    Field(password, { password = it; menuOpen = false }, secure = true, onDone = if (registering) null else ::go)
+                }
                 if (registering) {
                     Label("invite code")
                     Text("from your server's admin, blank only if you are the first account",
@@ -126,7 +198,9 @@ fun AuthScreen() {
                     Row(Modifier.height(44.dp)) {
                         Box(Modifier.weight(1f).height(44.dp).background(if (busy) t.muted else t.chrome)
                             .clickable(enabled = !busy) { go() }, contentAlignment = Alignment.Center) {
-                            Text(if (busy) "…" else if (registering) "join" else "connect",
+                            Text(if (busy) "…" else when (mode) {
+                                "register" -> "join"; "signup" -> "create"; "verify" -> "confirm"; else -> "connect"
+                            },
                                 style = Face.mono(13f, FontWeight.Bold), color = Color.White)
                         }
                         Box(Modifier.width(1.dp).height(44.dp).background(t.bg))
@@ -138,8 +212,9 @@ fun AuthScreen() {
                     }
                     if (menuOpen) {
                         Column(Modifier.align(Alignment.TopEnd).offset(y = 50.dp).width(236.dp).background(t.accent)) {
-                            MenuRow(if (registering) "sign in with an account" else "redeem an invite") {
-                                menuOpen = false; registering = !registering; err = ""
+                            menu.forEachIndexed { i, (label, act) ->
+                                if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(t.onAccentLine))
+                                MenuRow(label, act)
                             }
                             if (Store.hasPinnedServer) {
                                 Box(Modifier.fillMaxWidth().height(1.dp).background(t.onAccentLine))
@@ -157,18 +232,23 @@ fun AuthScreen() {
                 if (err.isNotEmpty()) {
                     Text(err, style = Face.mono(12f), color = t.accent, modifier = Modifier.padding(top = 14.dp))
                 }
-
-                Text(buildAnnotatedString {
-                    pushStyle(SpanStyle(color = t.muted)); append("or "); pop()
-                    pushStyle(SpanStyle(color = t.link, textDecoration = TextDecoration.Underline))
-                    append("chat with people nearby"); pop()
-                }, style = Face.mono(13f), textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(top = 22.dp).clickable {
-                        if (nick.isBlank()) err = "pick a nick first: it is what people nearby will see"
-                        else Store.startSolo(nick.trim())
-                    }.padding(vertical = 4.dp))
-                Text("no account, no server, just this network", style = Face.mono(11f), color = t.muted,
-                    textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                if (note.isNotEmpty()) {
+                    Text(note, style = Face.mono(12f), color = t.muted, modifier = Modifier.padding(top = 14.dp))
+                }
+                // Nearby is a front door of the nick sign-in; the account menu leads there.
+                if (!gliphAccount) {
+                    Text(buildAnnotatedString {
+                        pushStyle(SpanStyle(color = t.muted)); append("or "); pop()
+                        pushStyle(SpanStyle(color = t.link, textDecoration = TextDecoration.Underline))
+                        append("chat with people nearby"); pop()
+                    }, style = Face.mono(13f), textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(top = 22.dp).clickable {
+                            if (nick.isBlank()) err = "pick a nick first: it is what people nearby will see"
+                            else Store.startSolo(nick.trim())
+                        }.padding(vertical = 4.dp))
+                    Text("no account, no server, just this network", style = Face.mono(11f), color = t.muted,
+                        textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                }
             }
         }
     }

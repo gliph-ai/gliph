@@ -34,7 +34,9 @@ object Push {
     const val CHANNEL_MESSAGES = "messages"
 
     private val http = OkHttpClient()
-    private var registered = ""
+    /** The FCM token, and the teams it has been handed to. */
+    private var fcm = ""
+    private val registered = HashSet<String>()
     private var on = false
 
     fun init(ctx: Context) {
@@ -56,38 +58,44 @@ object Push {
         on = true
     }
 
-    /** Ask FCM for the token and hand it to the server. Safe on every launch:
-     *  the server upserts by token, so a rotation replaces the row. */
+    /** Ask FCM for the token and hand it to every signed-in team, so each
+     *  one wakes the phone. Safe on every launch: the server upserts by
+     *  token, and a team already given this token is skipped. */
     fun register() {
-        if (!on || Store.token.isEmpty()) return
+        if (!on || Store.servers.list.none { it.token.isNotEmpty() }) return
         FirebaseMessaging.getInstance().token.addOnSuccessListener { send(it) }
             .addOnFailureListener { Log.w("gliph", "push: no FCM token: $it") }
     }
 
     fun send(token: String) {
-        if (token.isEmpty() || token == registered || Store.token.isEmpty()) return
-        val url = Store.api("/api/push/devices") ?: return
-        val req = Request.Builder().url(url).header("Authorization", "Bearer ${Store.token}")
-            .post(JSONObject().put("platform", "android").put("token", token).toString()
-                .toRequestBody("application/json".toMediaType())).build()
-        Store.scope.launch {
-            val code = withContext(Dispatchers.IO) {
-                runCatching { http.newCall(req).execute().use { it.code } }.getOrDefault(0)
+        if (token.isEmpty()) return
+        if (token != fcm) { fcm = token; registered.clear() }
+        for (e in Store.servers.list) {
+            if (e.token.isEmpty() || e.host in registered) continue
+            val req = runCatching {
+                Request.Builder().url(e.host.trimEnd('/') + "/api/push/devices").header("Authorization", "Bearer ${e.token}")
+                    .post(JSONObject().put("platform", "android").put("token", token).toString()
+                        .toRequestBody("application/json".toMediaType())).build()
+            }.getOrNull() ?: continue
+            Store.scope.launch {
+                val code = withContext(Dispatchers.IO) {
+                    runCatching { http.newCall(req).execute().use { it.code } }.getOrDefault(0)
+                }
+                Log.i("gliph", "push: token handed to ${e.host}: HTTP $code")
+                if (code == 200 && token == fcm) registered.add(e.host)
             }
-            Log.i("gliph", "push: token handed to the server: HTTP $code")
-            if (code == 200) registered = token
         }
     }
 
-    /** Hand the token back on sign-out, or the account keeps waking a phone
-     *  that is no longer signed in to it. */
+    /** Hand the token back to the team on screen on sign-out, or it keeps
+     *  waking a phone that is no longer signed in to it. */
     fun unregister() {
-        val tok = registered.ifEmpty { return }
+        val host = Store.server.trimEnd('/')
+        if (fcm.isEmpty() || !registered.remove(host)) return
         val url = Store.api("/api/push/devices") ?: return
         val req = Request.Builder().url(url).header("Authorization", "Bearer ${Store.token}")
-            .delete(JSONObject().put("token", tok).toString().toRequestBody("application/json".toMediaType()))
+            .delete(JSONObject().put("token", fcm).toString().toRequestBody("application/json".toMediaType()))
             .build()
-        registered = ""
         Store.scope.launch(Dispatchers.IO) { runCatching { http.newCall(req).execute().close() } }
     }
 }
