@@ -20,6 +20,11 @@ type API struct {
 	Priv ed25519.PrivateKey
 	// Domain is what a team's address is built under: acme + gliph.chat.
 	Domain string
+	// Closed: only operations makes orgs and teams on their own host (the
+	// admin API), while the platform routes their names one by one. A name a
+	// customer picked would answer nobody, and an address operations set up
+	// (root.gliph.sh) must not go to whoever asks first.
+	Closed bool
 	// AdminSecret guards the shard registry. Operations, not customers.
 	AdminSecret string
 	// Mail sends the address-verification code.
@@ -259,6 +264,10 @@ func (a *API) Routes() http.Handler {
 		// Operations place a dedicated team; this route always uses shared.
 		const pool = "shared"
 		host := d.Slug + "." + a.Domain
+		if a.Closed {
+			fail(w, 403, "new addresses open on request; ask us")
+			return
+		}
 		name := d.Name
 		if name == "" {
 			name = d.Slug
@@ -386,6 +395,10 @@ func (a *API) Routes() http.Handler {
 			return
 		}
 		if a.tooMany(w, rule{"org:" + acc.ID, 3, 24 * time.Hour}) {
+			return
+		}
+		if a.Closed {
+			fail(w, 403, "new addresses open on request; ask us")
 			return
 		}
 		name := d.Name
@@ -621,6 +634,36 @@ func (a *API) Routes() http.Handler {
 			return
 		}
 		writeJSON(w, 200, map[string]any{"shards": shards})
+	}))
+
+	// Operations makes an org for an account (API.Closed): the owner is the
+	// verified account with that address.
+	mux.HandleFunc("POST /api/admin/orgs", admin(func(w http.ResponseWriter, r *http.Request) {
+		var d struct{ Slug, Name, Owner string }
+		json.NewDecoder(r.Body).Decode(&d)
+		if !validName(d.Slug) {
+			fail(w, 400, "the address must be 1-40 characters of a-z, 0-9 and -")
+			return
+		}
+		owner, err := a.St.AccountByEmail(d.Owner)
+		if err != nil || !owner.Verified {
+			fail(w, 404, "no confirmed account with that address")
+			return
+		}
+		name := d.Name
+		if name == "" {
+			name = d.Slug
+		}
+		o, err := a.St.CreateOrg(d.Slug, name, d.Slug+"."+a.Domain, owner.ID)
+		if errors.Is(err, ErrTaken) {
+			fail(w, 409, "that address is taken")
+			return
+		}
+		if err != nil {
+			fail(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"org": o})
 	}))
 
 	mux.HandleFunc("POST /api/shards", admin(func(w http.ResponseWriter, r *http.Request) {

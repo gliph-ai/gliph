@@ -32,10 +32,28 @@ roles:
     # X-Forwarded-For is the address login limits count.
     # -plaintext: Pushleft's edge terminates TLS and forwards plain HTTP to
     # the container; the server refuses to listen in plaintext without it.
-    # GLIPH_LANDING: the front page at / for a visitor with no session, and
+    # GLIPH_LANDING=gliph.sh: the front page at gliph.sh/ for a visitor with no session, and
     # /install.sh for self-hosters (server/landing.go).
+    # -shard (docs/control.md): every team is a schema and a bucket prefix,
+    # created through the control plane. gliph.sh is a team with nobody in it
+    # (-team gliph@gliph.sh) that serves the front page, the downloads and the
+    # app's account sign-in; the teams live at <org>.gliph.sh/<team>.
+    # -adopt-solo moved the single team gliph.sh used to be into
+    # root.gliph.sh/tuli, its schema and its uploads (2026-12-16; checked and
+    # skipped on every boot since). -control-key is the public half of
+    # GLIPH_CONTROL_KEY. Each org host is listed in route.domains, and the
+    # control role runs -closed (operations makes orgs), until *.gliph.sh has
+    # a wildcard claim: that needs the Cloudflare token to carry Zone → SSL and
+    # Certificates → Edit. Apps that saved gliph.sh as their server lose that
+    # session and sign in again with a gliph account (decided 2026-12-16: no
+    # alias of the old address). Until its people have gliph accounts and are
+    # members of root's tuli team in the control plane, they sign in there
+    # with their nick and password, which links the account later.
     command: >-
-      exec env GLIPH_LANDING=1 gliph -addr :8787 -plaintext -web /srv/web -name gliph.sh
+      exec env GLIPH_LANDING=gliph.sh gliph -addr :8787 -plaintext -web /srv/web
+      -shard -shard-name fsn1-a -shard-secret "$SHARD_SECRET"
+      -adopt-solo root--tuli@root.gliph.sh/tuli -team gliph@gliph.sh
+      -control-url https://accounts.gliph.sh -control-key vV7pkzJWRjtujLx4FCZaefeO4jZPxUU7eoDvJypWK00=
       -trusted-proxy 10.128.0.0/9
       -downloads s3:downloads/desktop
       -apns-key /secrets/apns.p8 -apns-key-id 9HMKWDYFKP -apns-team-id KF53B4S5HD
@@ -49,6 +67,7 @@ roles:
       - { name: SES_KEY_ID, as: env }
       - { name: SES_SECRET, as: env }
       - { name: TURN_SECRET, as: env }
+      - { name: SHARD_SECRET, as: env }
       - { name: APNS_KEY, path: /secrets/apns.p8 }
       - { name: S3_ENDPOINT, as: env }
       - { name: S3_BUCKET, as: env }
@@ -61,10 +80,34 @@ roles:
     tmpfs: [{ path: /tmp, size: 64MiB }]
     resources: { cpu: 0.5, memory: 1GiB }
     route:
-      domains: [gliph.sh]
+      domains: [gliph.sh, root.gliph.sh]
       # Desktop installers are large downloads; uploads are small.
       timeout: 300
       # The edge refuses TLS 1.2 for these hostnames (spec: all transport TLS 1.3).
+      min_tls: "1.3"
+  # The control plane (control/, docs/control.md): gliph accounts, orgs and
+  # the shard registry, at accounts.gliph.sh with a database of its own. The
+  # web role's shards verify its sign-on assertions with the public half of
+  # GLIPH_CONTROL_KEY. Codes go out through SES, as noreply@gliph.sh. It
+  # registers the web role as shard fsn1-a at boot (-shard, SHARD_SECRET).
+  control:
+    kind: web
+    port: 8080
+    health: /healthz
+    command: >-
+      exec gliph-control -addr :8080 -domain gliph.sh -trusted-proxy 10.128.0.0/9
+      -mail-from "Gliph <noreply@gliph.sh>"
+      -closed -shard fsn1-a=https://gliph.sh
+    secrets:
+      - { name: GLIPH_CONTROL_KEY, as: env }
+      - { name: GLIPH_ADMIN_SECRET, as: env }
+      - { name: SHARD_SECRET, as: env }
+      - { name: SES_KEY_ID, as: env }
+      - { name: SES_SECRET, as: env }
+    databases: [control]
+    resources: { cpu: 0.25, memory: 256MiB }
+    route:
+      domains: [accounts.gliph.sh]
       min_tls: "1.3"
   # TURN relay on the main address of gliph's node, pl-app-2 (148.251.246.134):
   # gliph's environment is sealed to pl-app-2, so an extra address on another
@@ -107,7 +150,7 @@ domain_redirects:
 data:
   postgres:
     plan: dev
-    databases: [{ name: gliph }]
+    databases: [{ name: gliph }, { name: control }]
 network:
   public_ports:
     - { port: 3478, protocol: udp, target_role: turn, target_port: 3478 }

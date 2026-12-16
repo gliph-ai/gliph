@@ -65,3 +65,15 @@ func TestInstallBundleHasBinaryAndClient(t *testing.T) {
 		t.Errorf("bundle = %v", got)
 	}
 }
+
+// On a shard only gliph.sh shows the front page: a team at a path on another
+// host opens on its own sign-in.
+func TestTheFrontPageShowsOnItsHostOnly(t *testing.T) {
+	landingHost = "gliph.chat"
+	defer func() { landingHost = "" }()
+	for host, want := range map[string]bool{"gliph.chat": true, "root.gliph.chat": false} {
+		if got := landingHere(httptest.NewRequest("GET", "http://"+host+"/", nil)); got != want {
+			t.Errorf("%s: front page %v, want %v", host, got, want)
+		}
+	}
+}

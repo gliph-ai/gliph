@@ -238,5 +238,11 @@
     "date": "2026-12-16",
     "title": "Right-click a person",
     "body": "Right-click a name in the chat or the member list to message or mention that person. A channel op also gets kick, ban, op and voice. On a phone, touch and hold a name in the member list."
+  },
+  {
+    "id": "r-gliph-accounts",
+    "date": "2026-12-16",
+    "title": "One gliph account for all your teams",
+    "body": "Sign in once with your email, and every team you're in opens as a tab. You see a mention in another team straight away, and tapping it opens that team. Approve a new device once to use it in every team of your org."
   }
 ]

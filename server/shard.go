@@ -68,11 +68,13 @@ type tenantFile struct {
 type ShardOpts struct {
 	WebDir      string
 	DownloadDir string
-	Version     string
-	Started     time.Time
-	Senders     byPlatform
-	Mail        Mailer
-	ICE         ICEConfig
+	// Substrate is Substrate's Sign in with Gliph callback, for every team.
+	Substrate string
+	Version   string
+	Started   time.Time
+	Senders   byPlatform
+	Mail      Mailer
+	ICE       ICEConfig
 	// Secret authorises the provisioning API. Empty means this shard accepts no
 	// provisioning at all, which is what a self-hosted server wants.
 	Secret string
@@ -172,6 +174,7 @@ func (sh *Shard) Open(slug, name string, hosts []string) (*Tenant, error) {
 	srv.Push = newPushHub(st, sh.opts.Senders)
 	srv.Mail = sh.opts.Mail
 	srv.DownloadDir = sh.opts.DownloadDir
+	srv.SubstrateCallback = sh.opts.Substrate
 	srv.ICE = sh.opts.ICE
 	srv.Files = fs
 
@@ -466,6 +469,12 @@ func (sh *Shard) Housekeeping() {
 func (sh *Shard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/shard/") {
 		sh.shardRoutes(w, r)
+		return
+	}
+	// The platform's probe arrives with an address no team holds, and a shard
+	// with no teams yet is still healthy: answered before any routing.
+	if r.URL.Path == "/healthz" {
+		w.Write([]byte("ok"))
 		return
 	}
 	// The same CORS as a team's own routes, for the ones answered here
@@ -946,4 +955,152 @@ func validSlug(s string) bool {
 		}
 	}
 	return true
+}
+
+// AdoptSolo turns the single team this database and bucket used to be into
+// team slug at host on this shard, and is safe to run on every boot: each step
+// does only what is not done yet. It must run before anything opens the
+// registry, which lives in the public schema.
+//
+//  1. The public schema, where the solo team kept everything, becomes the
+//     team's schema; an empty public takes its place.
+//  2. The solo team's files (uploads/ and roomnotes/ at the bucket's root)
+//     are copied under tenants/<slug>/ and checked, once (tenants/<slug>/.adopted
+//     records it); the originals stay.
+//  3. The team is registered on this shard (EnsureTeam).
+func (sh *Shard) AdoptSolo(slug, host string) error {
+	if !validSlug(slug) || host == "" {
+		return fmt.Errorf("-adopt-solo: want <slug>@<host>, got %q@%q", slug, host)
+	}
+	db, err := sql.Open("pgx", sh.opts.PG)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	schema := tenantSchema(slug)
+	var done, solo bool
+	if err := db.QueryRow(`SELECT to_regclass($1) IS NOT NULL, to_regclass('public.users') IS NOT NULL`,
+		schema+".users").Scan(&done, &solo); err != nil {
+		return err
+	}
+	// Exactly one of the two: the single team still in public, or moved.
+	switch {
+	case done && solo:
+		return fmt.Errorf("-adopt-solo: both public and %s hold a team; refusing to pick one", schema)
+	case !done && !solo:
+		return fmt.Errorf("-adopt-solo: no single team in public and none in %s", schema)
+	}
+	if solo {
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		for _, q := range []string{`ALTER SCHEMA public RENAME TO ` + schema, `CREATE SCHEMA public`} {
+			if _, err := tx.Exec(q); err != nil {
+				return fmt.Errorf("-adopt-solo: %s: %w", q, err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		log.Printf("shard: the single team's data is now team %s (schema %s)", slug, schema)
+	}
+	// Once: a marker records a verified copy, so a file the team deletes later
+	// is not copied back from the original on the next boot.
+	if b := sh.opts.Bucket; b != nil {
+		to := b.under(tenantPrefix(slug))
+		if marks, err := to.list(".adopted"); err != nil {
+			return fmt.Errorf("-adopt-solo: %w", err)
+		} else if len(marks) == 0 {
+			if err := copyFiles(b.under(""), to); err != nil {
+				return fmt.Errorf("-adopt-solo: %w", err)
+			}
+			resp, err := to.do("PUT", ".adopted", nil, strings.NewReader("1"), 1, nil)
+			if err != nil {
+				return fmt.Errorf("-adopt-solo: mark the copy done: %w", err)
+			}
+			resp.Body.Close()
+		}
+	}
+	return sh.EnsureTeam(slug, host)
+}
+
+// copyFiles copies the solo team's objects (uploads/ and roomnotes/, as the
+// backup does) to a team's prefix: streamed whole, each checked for its size,
+// and skipped when the copy there is already complete.
+func copyFiles(from, to *s3Files) error {
+	for _, prefix := range []string{"uploads/", "roomnotes/"} {
+		have, err := to.list(prefix)
+		if err != nil {
+			return fmt.Errorf("list the team's %s: %w", prefix, err)
+		}
+		size := map[string]int64{}
+		for _, o := range have {
+			size[o.Key] = o.Size
+		}
+		all, err := from.list(prefix)
+		if err != nil {
+			return fmt.Errorf("list the old %s: %w", prefix, err)
+		}
+		copied := 0
+		for _, o := range all {
+			if n, ok := size[o.Key]; ok && n == o.Size {
+				continue
+			}
+			resp, err := from.do("GET", o.Key, nil, nil, 0, nil)
+			if err != nil {
+				return fmt.Errorf("read %s: %w", o.Key, err)
+			}
+			put, err := to.do("PUT", o.Key, nil, resp.Body, o.Size, nil)
+			resp.Body.Close()
+			if err != nil {
+				return fmt.Errorf("copy %s: %w", o.Key, err)
+			}
+			put.Body.Close()
+			copied++
+		}
+		got, err := to.list(prefix)
+		if err != nil {
+			return err
+		}
+		size = map[string]int64{}
+		for _, o := range got {
+			size[o.Key] = o.Size
+		}
+		for _, o := range all {
+			if size[o.Key] != o.Size {
+				return fmt.Errorf("%s: %d bytes copied of %d", o.Key, size[o.Key], o.Size)
+			}
+		}
+		if copied > 0 {
+			log.Printf("shard: copied %d objects under %s", copied, prefix)
+		}
+	}
+	return nil
+}
+
+// EnsureTeam registers team slug at host on this shard unless it is on record
+// already (-team at boot: gliph.sh's own front team, which no org owns).
+func (sh *Shard) EnsureTeam(slug, host string) error {
+	if !validSlug(slug) || host == "" {
+		return fmt.Errorf("want <slug>@<host>, got %q@%q", slug, host)
+	}
+	err := sh.claimTenant(tenantFile{Slug: slug, Name: slug, Hosts: []string{host}})
+	if !errors.Is(err, errTeamExists) {
+		return err
+	}
+	// On record already: fine only if it is this team, here.
+	reg, err := sh.registry()
+	if err != nil {
+		return err
+	}
+	var hosts, shard string
+	if err := reg.QueryRow(`SELECT hosts, shard FROM gliph_tenants WHERE slug=$1`, slug).Scan(&hosts, &shard); err != nil {
+		return err
+	}
+	if shard != sh.opts.Name || !sameHosts(strings.Split(hosts, ","), []string{host}) {
+		return fmt.Errorf("team %s is on record at %s on shard %q, not %s here", slug, hosts, shard, host)
+	}
+	return nil
 }

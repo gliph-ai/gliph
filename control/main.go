@@ -31,6 +31,8 @@ func main() {
 		proxies = flag.String("trusted-proxy", "127.0.0.0/8,::1/128", "CIDRs whose X-Forwarded-For is believed for rate limits")
 		from    = flag.String("mail-from", "Gliph <noreply@gliph.sh>", "From address for verification codes")
 		move    = flag.String("move", "", "move a team to another shard and exit: -move <slug>:<shard>")
+		closed  = flag.Bool("closed", false, "only operations makes orgs and own-host teams (POST /api/admin/orgs), while names are routed one by one")
+		shard   = flag.String("shard", "", "register this shard at boot, <name>=<base URL>, with SHARD_SECRET as its secret")
 	)
 	flag.Parse()
 	trustedProxies = mustCIDRs(*proxies)
@@ -56,6 +58,21 @@ func main() {
 
 	admin := os.Getenv("GLIPH_ADMIN_SECRET")
 	api := &API{St: st, Domain: *domain, AdminSecret: admin, Mail: pushleftMailer(os.Getenv("MAIL_TOKEN"), *from)}
+	if id, secret := os.Getenv("SES_KEY_ID"), os.Getenv("SES_SECRET"); id != "" && secret != "" {
+		api.Mail = sesMailer(id, secret, os.Getenv("SES_REGION"), *from)
+	}
+	api.Closed = *closed
+	if *shard != "" {
+		name, base, ok := strings.Cut(*shard, "=")
+		secret := os.Getenv("SHARD_SECRET")
+		if !ok || secret == "" {
+			log.Fatal("-shard wants <name>=<base URL> and SHARD_SECRET")
+		}
+		if err := st.AddShard(Shard{Name: name, Pool: "shared", BaseURL: strings.TrimRight(base, "/"),
+			Secret: secret, Capacity: 50, Accepting: true}); err != nil {
+			log.Fatal(err)
+		}
+	}
 	if *move != "" {
 		slug, to, ok := strings.Cut(*move, ":")
 		if !ok {

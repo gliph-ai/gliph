@@ -52,6 +52,17 @@ ARG TARGETARCH
 ARG GLIPH_VERSION=dev
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w -X main.version=$GLIPH_VERSION" -o /out/gliph .
 
+# The control plane (gliph accounts, orgs, the shard registry): the same
+# image, its own role (.pl.yaml `control`).
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS control
+WORKDIR /src
+COPY control/go.mod control/go.sum ./
+RUN go mod download
+COPY control/ ./
+ARG TARGETARCH
+ARG GLIPH_VERSION=dev
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w -X main.version=$GLIPH_VERSION" -o /out/gliph-control .
+
 FROM alpine:3.22
 # Trivy scans fixable HIGH/CRITICAL CVEs in Alpine's own packages; upgrade at
 # build time so a fix lands the same day rather than whenever this base image
@@ -62,6 +73,7 @@ ARG APK_UPGRADE_AT=local
 ARG PUSHLEFT_OS_REFRESH
 RUN echo "apk upgrade at $APK_UPGRADE_AT $PUSHLEFT_OS_REFRESH" && apk upgrade --no-cache && apk add --no-cache ca-certificates coturn
 COPY --from=build /out/gliph /usr/local/bin/gliph
+COPY --from=control /out/gliph-control /usr/local/bin/gliph-control
 COPY --from=web /web/dist /srv/web
 # Runs as an unprivileged user (uid 10001), the web role and the turn role
 # alike. Pushleft creates a volume's data directory 0777 and the role writes

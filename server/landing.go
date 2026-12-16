@@ -24,14 +24,22 @@ import (
 	"strings"
 )
 
+// GLIPH_LANDING is "1" (every request, a single team) or the one host that
+// shows it (gliph.sh on a shard, where the teams at root.gliph.sh/tuli must
+// open on their own sign-in).
 var landingOn = os.Getenv("GLIPH_LANDING") != ""
+var landingHost = strings.TrimPrefix(os.Getenv("GLIPH_LANDING"), "1")
+
+func landingHere(r *http.Request) bool {
+	return landingHost == "" || hostKey(r.Host) == hostKey(landingHost)
+}
 
 //go:embed install.sh
 var installScript []byte
 
 // landing serves the front page when this request should see it, and says so.
 func landing(w http.ResponseWriter, r *http.Request, webDir string) bool {
-	if !landingOn || r.URL.Path != "/" || r.URL.RawQuery != "" || r.Method != http.MethodGet {
+	if !landingOn || !landingHere(r) || r.URL.Path != "/" || r.URL.RawQuery != "" || r.Method != http.MethodGet {
 		return false
 	}
 	if c, err := r.Cookie("gliph_in"); err == nil && c.Value == "1" {

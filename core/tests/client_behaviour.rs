@@ -1747,6 +1747,43 @@ fn a_device_approved_on_one_team_of_an_org_signs_itself_on_the_others() {
     assert_ne!(establish(&mut c, &id, &pubkey), ops_master);
 }
 
+/// A team that moved address (gliph.test to acme.gliph.test/ops) keeps the
+/// account key the device held under the old address: no new approval.
+#[test]
+fn a_team_that_moved_address_keeps_its_key() {
+    let mut c = Client::new();
+    let on = |c: &mut Client, server: &str| {
+        c.adopt_server(server, "tok", r#"{"id":"u_1","nick":"waseem","role":"member"}"#, "");
+        let hello = sent(&c.connected("test", NOW)).into_iter().find(|f| f["t"] == "device.hello").unwrap();
+        (hello["d"]["device"].clone(), hello["d"]["pubkey"].clone())
+    };
+    let (id, pubkey) = on(&mut c, "https://gliph.test");
+    let fx = c.handle_frame(
+        &json!({"t":"device.trust","d":{"master":"","can_establish":true,
+            "devices":[{"id":id,"pubkey":pubkey,"user_id":"u_1"}]}}).to_string(),
+        NOW,
+    );
+    let master = sent(&fx).into_iter().find(|f| f["t"] == "device.sign").unwrap()["d"]["master"].clone();
+
+    // Same team, same data, new address. Not in any key group.
+    let (id, pubkey) = on(&mut c, "https://acme.gliph.test/ops");
+    let fx = c.handle_frame(
+        &json!({"t":"device.trust","d":{"master":master,
+            "devices":[{"id":id,"pubkey":pubkey,"user_id":"u_1"}]}}).to_string(),
+        NOW,
+    );
+    assert!(sent_types(&fx).contains(&"device.sign".to_string()), "signs itself with the key it held");
+
+    // A server naming a key this device never held gets nothing.
+    let (id, pubkey) = on(&mut c, "https://other.example");
+    let fx = c.handle_frame(
+        &json!({"t":"device.trust","d":{"master":"MFkwsomeoneelse",
+            "devices":[{"id":id,"pubkey":pubkey,"user_id":"u_1"}]}}).to_string(),
+        NOW,
+    );
+    assert!(!sent_types(&fx).contains(&"device.sign".to_string()));
+}
+
 /// A key a background connection of this device set up is kept by the client
 /// on screen, which writes the device record; another device's is ignored.
 #[test]

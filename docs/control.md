@@ -204,15 +204,13 @@ and a route change.
 
 ## What is not done
 
-- **The clients do not call the control plane yet.** They hold their own list of
-  servers (`core/src/servers.rs`) and sign in to each with a password, which is
-  exactly what a self-hoster does forever. The account-level sign-in and the
-  server directory are built and tested; wiring the login screen to them is the
-  remaining step.
 - No payment provider.
-- No deploy config for `control/` and no `-shard` on gliph.sh yet: gliph.sh is
-  still the solo team. `.pl.yaml` needs a `control` role with its own database,
-  and gliph.sh's own team needs a home once the web role shards.
+- gliph.sh runs as one shard (`.pl.yaml` web role, `-shard-name fsn1-a`) with
+  the control plane beside it at accounts.gliph.sh (`control` role, its own
+  database). gliph.sh itself is a team with nobody in it: it serves the front
+  page, the desktop downloads and the app's account sign-in. The single team
+  gliph.sh used to be is `root--tuli` at root.gliph.sh/tuli, moved by
+  `-adopt-solo` (its uploads copied to `tenants/root--tuli/`).
 - A move repoints the registry and the directory, not the platform's route.
   While every shard is behind one route (one wildcard domain) that is the
   whole move; with shards on separate Pushleft roles, the team's host has to

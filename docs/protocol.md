@@ -539,6 +539,11 @@ DER, base64. `master` is base64 SPKI.
   `name` and `last_seen`), so the person knows where to type it.
   `/devices forget` refuses the account's last approved device: with none
   left, nothing could approve the next.
+- **A team that moved.** A device that holds the secret of the key a server
+  names as `master`, under any address (the team moved from `gliph.sh` to
+  `acme.gliph.sh/ops`), uses it: it signs itself as above and keeps the key
+  under the new address. No approval round, and no other account is linked:
+  the key is the one the server already holds for this account.
 - **The gate.** The server verifies every signature against `master`, lists
   only signed devices in `keys.peers`, drops `keys.publish` entries for any
   other, refuses `keys.publish` from an unsigned device, and answers its

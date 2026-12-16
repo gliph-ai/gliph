@@ -833,3 +833,27 @@ func TestAnOrgsAdminsMakeTeamsAndPickTheirMembers(t *testing.T) {
 		t.Fatalf("the org owner signs on to every team: %d %s", w.Code, w.Body)
 	}
 }
+
+// While names are routed one by one, only operations makes an org, for an
+// existing account: an address set up by hand must not go to whoever asks first.
+func TestAClosedControlPlaneMakesOrgsForOperationsOnly(t *testing.T) {
+	st := testStore(t)
+	a, _ := testAPI(t, st)
+	a.Closed = true
+	boss := signupToken(t, a, "boss@example.com")
+	if w := call(a, "POST", "/api/orgs", boss, `{"slug":"orchard"}`); w.Code != 403 {
+		t.Fatalf("a customer made an org: %d", w.Code)
+	}
+	if w := call(a, "POST", "/api/servers", boss, `{"slug":"acme"}`); w.Code != 403 {
+		t.Fatalf("a customer made a team on its own host: %d", w.Code)
+	}
+	if w := call(a, "POST", "/api/admin/orgs", "ops", `{"slug":"orchard","owner":"boss@example.com"}`); w.Code != 200 {
+		t.Fatalf("operations: %d %s", w.Code, w.Body)
+	}
+	if w := call(a, "POST", "/api/admin/orgs", boss, `{"slug":"acme","owner":"boss@example.com"}`); w.Code == 200 {
+		t.Fatal("an account used the admin API")
+	}
+	if w := call(a, "POST", "/api/orgs/orchard/teams", boss, `{"team":"ops","nick":"boss"}`); w.Code == 403 {
+		t.Fatalf("the owner could not make a team: %d %s", w.Code, w.Body)
+	}
+}

@@ -48,7 +48,7 @@ func redeem(sh *Shard, host, assertion string) *httptest.ResponseRecorder {
 
 func TestSSOMintsASessionForAVouchedAccount(t *testing.T) {
 	sh, priv := ssoShard(t)
-	a := signAssertion(t, priv, ssoClaims{Jti: id("j"), 
+	a := signAssertion(t, priv, ssoClaims{Jti: id("j"),
 		Aud: "acme", Email: "waseem@sadiq.nl", Nick: "waseem",
 		Exp: time.Now().Add(time.Minute).Unix(),
 	})
@@ -75,7 +75,7 @@ func TestSSOMintsASessionForAVouchedAccount(t *testing.T) {
 func TestSSOIsIdempotentForTheSameEmail(t *testing.T) {
 	sh, priv := ssoShard(t)
 	mint := func() string {
-		a := signAssertion(t, priv, ssoClaims{Jti: id("j"), 
+		a := signAssertion(t, priv, ssoClaims{Jti: id("j"),
 			Aud: "acme", Email: "waseem@sadiq.nl", Nick: "waseem",
 			Exp: time.Now().Add(time.Minute).Unix(),
 		})
@@ -95,7 +95,7 @@ func TestSSOIsIdempotentForTheSameEmail(t *testing.T) {
 // one team would be a session on its neighbour.
 func TestAnAssertionForOneTeamIsWorthlessOnAnother(t *testing.T) {
 	sh, priv := ssoShard(t)
-	a := signAssertion(t, priv, ssoClaims{Jti: id("j"), 
+	a := signAssertion(t, priv, ssoClaims{Jti: id("j"),
 		Aud: "acme", Email: "waseem@sadiq.nl", Exp: time.Now().Add(time.Minute).Unix(),
 	})
 	if w := redeem(sh, "hooli.gliph.chat", a); w.Code != 403 {
@@ -111,17 +111,17 @@ func TestAnUnsignedOrStaleAssertionIsRefused(t *testing.T) {
 	_, other, _ := ed25519.GenerateKey(nil)
 
 	cases := map[string]string{
-		"signed by somebody else": signAssertion(t, other, ssoClaims{Jti: id("j"), 
+		"signed by somebody else": signAssertion(t, other, ssoClaims{Jti: id("j"),
 			Aud: "acme", Email: "e@x", Exp: time.Now().Add(time.Minute).Unix()}),
-		"expired": signAssertion(t, priv, ssoClaims{Jti: id("j"), 
+		"expired": signAssertion(t, priv, ssoClaims{Jti: id("j"),
 			Aud: "acme", Email: "e@x", Exp: time.Now().Add(-time.Second).Unix()}),
-		"names nobody": signAssertion(t, priv, ssoClaims{Jti: id("j"), 
+		"names nobody": signAssertion(t, priv, ssoClaims{Jti: id("j"),
 			Aud: "acme", Exp: time.Now().Add(time.Minute).Unix()}),
-		"no audience": signAssertion(t, priv, ssoClaims{Jti: id("j"), 
+		"no audience": signAssertion(t, priv, ssoClaims{Jti: id("j"),
 			Email: "e@x", Exp: time.Now().Add(time.Minute).Unix()}),
 		"not an assertion at all": "garbage",
 		"body edited after signing": func() string {
-			good := signAssertion(t, priv, ssoClaims{Jti: id("j"), 
+			good := signAssertion(t, priv, ssoClaims{Jti: id("j"),
 				Aud: "acme", Email: "e@x", Exp: time.Now().Add(time.Minute).Unix()})
 			_, sig, _ := strings.Cut(good, ".")
 			evil, _ := json.Marshal(ssoClaims{Jti: id("j"), Aud: "acme", Email: "admin@x",
@@ -145,7 +145,7 @@ func TestAServerWithNoControlKeyRefusesSSOEntirely(t *testing.T) {
 	sh := testShard(t)
 	provision(t, sh, "shhh", "acme", "acme.gliph.chat")
 	_, priv, _ := ed25519.GenerateKey(nil)
-	a := signAssertion(t, priv, ssoClaims{Jti: id("j"), 
+	a := signAssertion(t, priv, ssoClaims{Jti: id("j"),
 		Aud: "acme", Email: "e@x", Exp: time.Now().Add(time.Minute).Unix()})
 	if w := redeem(sh, "acme.gliph.chat", a); w.Code != 404 {
 		t.Fatalf("got %d, want 404", w.Code)
@@ -156,7 +156,7 @@ func TestAServerWithNoControlKeyRefusesSSOEntirely(t *testing.T) {
 func TestASSONickClashGetsASuffixRatherThanAFailure(t *testing.T) {
 	sh, priv := ssoShard(t)
 	for _, email := range []string{"waseem@a.example", "waseem@b.example"} {
-		a := signAssertion(t, priv, ssoClaims{Jti: id("j"), 
+		a := signAssertion(t, priv, ssoClaims{Jti: id("j"),
 			Aud: "acme", Email: email, Nick: "waseem",
 			Exp: time.Now().Add(time.Minute).Unix()})
 		if w := redeem(sh, "acme.gliph.chat", a); w.Code != 200 {
@@ -212,7 +212,7 @@ func TestSSONeverTakesOverAPasswordAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := signAssertion(t, priv, ssoClaims{Jti: id("j"), 
+	a := signAssertion(t, priv, ssoClaims{Jti: id("j"),
 		Aud: "acme", Email: "boss@acme.example", Nick: "boss",
 		Exp: time.Now().Add(time.Minute).Unix(),
 	})
@@ -229,7 +229,7 @@ func TestSSONeverTakesOverAPasswordAccount(t *testing.T) {
 // The control plane's owner runs the team here too: their sign-in is admin.
 func TestTheOwnerSignsInAsAdmin(t *testing.T) {
 	sh, priv := ssoShard(t)
-	a := signAssertion(t, priv, ssoClaims{Jti: id("j"), 
+	a := signAssertion(t, priv, ssoClaims{Jti: id("j"),
 		Aud: "acme", Email: "owner@example.com", Nick: "owner", Role: "owner",
 		Exp: time.Now().Add(time.Minute).Unix(),
 	})

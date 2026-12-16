@@ -3,6 +3,7 @@
 **/data
 **/target
 server/server
+control/control
 deploy
 design
 desktop

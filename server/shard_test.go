@@ -2,12 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"fmt"
 	"os"
-	"sync"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -593,5 +593,56 @@ func TestTeamsAtPathsOnOneHostAreSeparate(t *testing.T) {
 	}
 	if c := ask("/ops/api/me").Result().Cookies(); len(c) != 0 {
 		t.Fatalf("an API answer set a cookie: %v", c)
+	}
+}
+
+// A server that ran as one team becomes a team of a shard with its data: the
+// public schema moves under the team's name, and provisioning finds it.
+func TestASingleTeamIsAdoptedByTheShard(t *testing.T) {
+	dsn := shardPG(t)
+	solo, err := OpenStore(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := solo.Register("dana", "dana@example.com", "correct horse battery", ""); err != nil {
+		t.Fatal(err)
+	}
+	solo.Close()
+
+	open := func() *Shard {
+		sh := NewShard(ShardOpts{Version: "test", Started: time.Now(), Senders: byPlatform{},
+			Secret: "shhh", PG: dsn, DataDir: t.TempDir()})
+		t.Cleanup(sh.Close)
+		if err := sh.AdoptSolo("orchard--ops", "orchard.gliph.chat/ops"); err != nil {
+			t.Fatal(err)
+		}
+		if err := sh.EnsureTeam("front", "gliph.chat"); err != nil {
+			t.Fatal(err)
+		}
+		if err := sh.Load(); err != nil {
+			t.Fatal(err)
+		}
+		return sh
+	}
+	open().Close()
+	sh := open() // the next boot changes nothing
+	if err := sh.EnsureTeam("front", "elsewhere.gliph.chat"); err == nil {
+		t.Fatal("a team on record at another address was taken as this one")
+	}
+	if sh.tenantFor("gliph.chat") == nil {
+		t.Fatal("the front team is not served")
+	}
+	if _, err := sh.tenantFor("orchard.gliph.chat/ops").St.UserByNick("dana"); err != nil {
+		t.Fatalf("dana did not come along: %v", err)
+	}
+}
+
+// The platform's health probe names no team, and a new shard has none.
+func TestAShardWithNoTeamsIsHealthy(t *testing.T) {
+	sh := NewShard(ShardOpts{Version: "test", Started: time.Now(), Senders: byPlatform{}, DataDir: t.TempDir()})
+	w := httptest.NewRecorder()
+	sh.ServeHTTP(w, httptest.NewRequest("GET", "http://10.128.0.7:8787/healthz", nil))
+	if w.Code != 200 {
+		t.Fatalf("healthz: %d", w.Code)
 	}
 }

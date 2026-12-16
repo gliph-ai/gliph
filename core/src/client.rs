@@ -506,6 +506,19 @@ impl Client {
     /// key. Never one from another address or another account, which would
     /// tie two accounts together by a shared public key.
     fn sibling_master(&self, want: Option<&str>) -> Option<(String, Master)> {
+        // The server's own key, held under another address: the team moved
+        // (gliph.sh to acme.gliph.sh/ops). Holding the secret of the key the
+        // server names is proof enough, wherever it was saved; this ties no
+        // two accounts together, it finds the one key they already share.
+        if let Some(w) = want {
+            let held = self.masters.iter()
+                .filter(|(srv, _)| *srv != &self.server)
+                .filter_map(|(_, hex)| Master::restore(hex).ok().map(|m| (hex.clone(), m)))
+                .find(|(_, m)| m.pubkey() == w);
+            if held.is_some() {
+                return held;
+            }
+        }
         let here = origin_of(&self.server);
         if !self.key_group.contains(&crate::servers::normalise(&self.server)) {
             return None;

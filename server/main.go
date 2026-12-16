@@ -60,6 +60,8 @@ func main() {
 		shardMode   = flag.Bool("shard", false, "serve many teams, routed by Host (needs DATABASE_URL and S3_BUCKET)")
 		shardSecret = flag.String("shard-secret", "", "bearer token for the /shard provisioning API")
 		shardName   = flag.String("shard-name", "", "this shard's stable name in the team registry (required with -shard)")
+		adoptSolo   = flag.String("adopt-solo", "", "with -shard: <slug>@<host>, this database's single team becomes that team (see AdoptSolo)")
+		teams       stringList
 		controlKey  = flag.String("control-key", "", "control plane ed25519 public key (base64) that may assert single sign-on")
 		controlURL  = flag.String("control-url", "", "the control plane's address, where the apps sign in with a gliph account (e.g. https://accounts.gliph.sh)")
 		proxies     = flag.String("trusted-proxy", "127.0.0.0/8,::1/128", "CIDRs whose X-Forwarded-For is believed for rate limits (the reverse proxy in front)")
@@ -78,6 +80,7 @@ func main() {
 		// non-loopback redirect the device-link approval will deliver a code to.
 		subCallback = flag.String("substrate-callback", "", "Substrate's Sign in with Gliph callback URL (optional)")
 	)
+	flag.Var(&teams, "team", "with -shard: <slug>@<host>, a team this shard serves from boot even if no org made it (repeatable)")
 	flag.Parse()
 	// What -setup wrote; the command line overrides it (setup.go).
 	if err := loadConf(*dataDir); err != nil {
@@ -138,6 +141,7 @@ func main() {
 		Name:        *shardName,
 		ControlKey:  mustControlKey(*controlKey),
 		ControlURL:  strings.TrimRight(*controlURL, "/"),
+		Substrate:   *subCallback,
 	})
 	defer shard.Close()
 
@@ -185,6 +189,18 @@ func main() {
 	// teams under <data>/tenants and routes by Host.
 	var st *Store
 	if *shardMode {
+		if *adoptSolo != "" {
+			slug, host, _ := strings.Cut(*adoptSolo, "@")
+			if err := shard.AdoptSolo(slug, host); err != nil {
+				log.Fatal(err)
+			}
+		}
+		for _, team := range teams {
+			slug, host, _ := strings.Cut(team, "@")
+			if err := shard.EnsureTeam(slug, host); err != nil {
+				log.Fatalf("-team %s: %v", team, err)
+			}
+		}
 		if err := shard.Load(); err != nil {
 			log.Fatal(err)
 		}
@@ -207,7 +223,6 @@ func main() {
 		}
 		shard.Solo(t)
 		st = t.St
-		t.Srv.SubstrateCallback = *subCallback
 		if *setup && pg != "" {
 			log.Fatal("-setup is for a self-hosted server on SQLite")
 		}
@@ -318,3 +333,9 @@ func mustControlKey(b64 string) ed25519.PublicKey {
 	}
 	return ed25519.PublicKey(raw)
 }
+
+// stringList is a repeatable flag.
+type stringList []string
+
+func (l *stringList) String() string     { return strings.Join(*l, ",") }
+func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
