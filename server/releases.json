@@ -212,7 +212,19 @@
   {
     "id": "r-approve-from",
     "date": "2026-12-16",
-    "title": "A new device tells you where to approve it",
-    "body": "A device that waits for approval now names the device to approve it from, and when you last used it. Gliph no longer lets you forget your last approved device, because then no device could approve the next one."
+    "title": "Know where to approve a new device",
+    "body": "A device that waits for approval shows the name of the device to approve it from, and when you last used it. You can't forget your last approved device. Without one, no device can approve the next."
+  },
+  {
+    "id": "r-approve-list",
+    "date": "2026-12-16",
+    "title": "A shorter list of devices to approve",
+    "body": "The approval list shows only devices you used in the last 90 days. Gliph deletes older devices that nobody approved. You see a chat line only when you sign in on a new device while this one is online."
+  },
+  {
+    "id": "r-msg-opens",
+    "date": "2026-12-16",
+    "title": "/msg opens the conversation",
+    "body": "Type /msg and a name to go straight to your direct conversation with that person."
   }
 ]

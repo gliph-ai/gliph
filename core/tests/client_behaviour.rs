@@ -1577,3 +1577,31 @@ fn msg_switches_to_the_conversation_the_server_opens() {
     c.handle_frame(&json!({"t":"channel.open","d":{"channel":"c_nope"}}).to_string(), NOW);
     assert_eq!(c.active, "c_dm");
 }
+
+#[test]
+fn the_approval_list_skips_stale_devices_and_notices_only_live_ones() {
+    let mut a = seated();
+    let first = establish(&mut a);
+    let master = first["master"].clone();
+    // A real key per device, so each has its own code.
+    let key = || {
+        let mut d = Client::new();
+        d.set_session("https://gliph.test", "t", r#"{"id":"u_1","nick":"waseem","role":"admin"}"#);
+        sent(&d.connected("x", NOW)).into_iter().find(|f| f["t"] == "device.hello").unwrap()["d"]["pubkey"].clone()
+    };
+    // NOW is 2027-01-15T08:00:00Z.
+    let row = |id: &str, seen: &str| json!({"id":id,"pubkey":key(),"user_id":"u_1","name":"MacIntel","master":master,"last_seen":seen});
+    let ch = a.active.clone();
+    let before = a.notices_for(&ch).len();
+    a.handle_frame(
+        &json!({"t":"device.trust","d":{"master":master,"devices":[
+            first, row("d_old", "2026-09-01T10:00:00Z"), row("d_idle", "2027-01-10T10:00:00Z"), row("d_live", "2027-01-15T07:58:00Z")
+        ]}})
+        .to_string(),
+        NOW,
+    );
+    assert_eq!(a.trust.pending.len(), 2, "a device unseen for 90 days is not listed");
+    assert_eq!(a.trust.pending[0].name, "Mac");
+    let new: Vec<String> = a.notices_for(&ch)[before..].iter().map(|n| n.text.clone()).collect();
+    assert_eq!(new.len(), 1, "only the device showing its code right now gets a chat line: {new:?}");
+}

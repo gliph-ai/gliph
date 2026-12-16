@@ -8,6 +8,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -23,10 +24,10 @@ type Conn struct {
 	srv  *Server
 	ws   *websocket.Conn
 	user *User
-	// device is this socket's E2EE device id, set by the device.hello frame.
+	// dev is this socket's E2EE device id, set by the device.hello frame.
 	// Sealed channel keys are addressed to it and never leave the server for
-	// any other device.
-	device string
+	// any other device. Atomic: other goroutines read it while walking s.conns.
+	dev atomic.Pointer[string]
 	// client is what the socket said it is (`/ws?client=desktop/0.1.54+300aae9`),
 	// for /status and nothing else.
 	client string
@@ -137,6 +138,16 @@ func NewServer(st *Store, name string) *Server {
 	s.Reg.OnChange(s.BroadcastCommands)
 	return s
 }
+
+// device is this socket's E2EE device id, "" before device.hello.
+func (c *Conn) device() string {
+	if p := c.dev.Load(); p != nil {
+		return *p
+	}
+	return ""
+}
+
+func (c *Conn) setDevice(id string) { c.dev.Store(&id) }
 
 // ---- connection registry ----
 

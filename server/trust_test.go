@@ -8,9 +8,11 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // markSigned stands in for an approval where a test is about the courier, not
@@ -234,7 +236,7 @@ func TestASealedChannelSealsNoEpochFromBeforeTheJoin(t *testing.T) {
 	s.St.UpsertDevice(dana.ID, "dev-dana", "mac", "PK1")
 	s.St.UpsertDevice(robin.ID, "dev-robin", "phone", "PK2")
 	markSigned(t, s, "dev-dana", "dev-robin")
-	dc.device = "dev-dana"
+	dc.setDevice("dev-dana")
 
 	for _, name := range []string{"sealedroom", "openroom"} {
 		ch, _ := s.St.ChannelByName(name)
@@ -318,5 +320,35 @@ func TestTheLastApprovedDeviceCannotBeForgotten(t *testing.T) {
 	}
 	if signed != 1 {
 		t.Fatalf("concurrent forgets left %d approved devices", signed)
+	}
+}
+
+// An unapproved device idle for longer than a login lasts is pruned; an
+// approved one, however old, stays.
+func TestStaleUnapprovedDevicesArePruned(t *testing.T) {
+	s := testServer(t)
+	dana, _ := s.St.CreateUser("dana", "d@x.io", "hunter2hunter2", "member")
+	master := newKey(t)
+	laptop, lpk := hello(t, s, dana, "dev-laptop")
+	frame(laptop, s, "device.sign", map[string]any{"master": master.pub(),
+		"sigs": map[string]string{"dev-laptop": master.sign(dana.ID, "dev-laptop", lpk)}})
+	hello(t, s, dana, "dev-old")
+	hello(t, s, dana, "dev-new")
+	online, _ := hello(t, s, dana, "dev-online")
+	s.mu.Lock()
+	s.conns[dana.ID] = []*Conn{online} // only this one still holds a socket
+	s.mu.Unlock()
+	old := time.Now().Add(-sessionTTL - time.Hour).UTC().Format(time.RFC3339)
+	s.St.db.Exec(`UPDATE devices SET last_seen=? WHERE id IN ('dev-old','dev-laptop','dev-online')`, old)
+	s.touchLiveDevices()
+	s.St.PruneSessions()
+	devs, _ := s.St.DevicesForUser(dana.ID)
+	var ids []string
+	for _, d := range devs {
+		ids = append(ids, d.ID)
+	}
+	sort.Strings(ids)
+	if strings.Join(ids, ",") != "dev-laptop,dev-new,dev-online" {
+		t.Fatalf("kept %v", ids)
 	}
 }

@@ -689,7 +689,7 @@ func TestSealedKeysGoOnlyToTheAddressedDevice(t *testing.T) {
 	markSigned(t, s, "dev-dana", "dev-robin", "dev-mallory")
 
 	dc := fakeConn(s, dana)
-	dc.device = "dev-dana"
+	dc.setDevice("dev-dana")
 
 	// publishing includes an entry for a device outside the channel; the server
 	// must drop it rather than store a key addressed to an outsider
@@ -719,7 +719,7 @@ func TestSealedKeysGoOnlyToTheAddressedDevice(t *testing.T) {
 
 	// fetching is scoped to the calling connection's own device
 	rc := fakeConn(s, robin)
-	rc.device = "dev-dana" // claim someone else's device
+	rc.setDevice("dev-dana") // claim someone else's device
 	drain(rc)
 	fetch, _ := json.Marshal(map[string]any{"channel": ch.ID})
 	s.handleCryptoFrame(rc, "keys.fetch", fetch)
@@ -729,7 +729,7 @@ func TestSealedKeysGoOnlyToTheAddressedDevice(t *testing.T) {
 
 	// a non-member cannot even ask who the peers are
 	oc := fakeConn(s, outsider)
-	oc.device = "dev-mallory"
+	oc.setDevice("dev-mallory")
 	drain(oc)
 	peers, _ := json.Marshal(map[string]any{"channel": ch.ID})
 	s.handleCryptoFrame(oc, "keys.peers", peers)

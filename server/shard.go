@@ -411,6 +411,7 @@ func (sh *Shard) Housekeeping() {
 			t.St.PrunePushDevices(90 * 24 * time.Hour)
 			// UserByToken already refuses an expired session; this is so the
 			// table does not keep a row for every tab ever opened.
+			t.Srv.touchLiveDevices() // before the prune: a device online is in use
 			t.St.PruneSessions()
 			t.St.PruneDeviceLinks()
 			t.St.PruneSpentAssertions(time.Now())

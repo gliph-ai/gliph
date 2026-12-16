@@ -407,6 +407,12 @@ func (s *Store) Logout(t string) { s.db.Exec(`DELETE FROM sessions WHERE token=?
 func (s *Store) PruneSessions() {
 	cut := time.Now().UTC().Add(-sessionTTL).Format(time.RFC3339)
 	s.db.Exec(`DELETE FROM sessions WHERE created_at < ? AND used_at < ?`, cut, cut)
+	// A device nobody approved and nobody has used for as long as a login
+	// lasts only lengthens the approval list. If it comes back it registers
+	// again and waits, as it would have anyway.
+	s.db.Exec(`DELETE FROM channel_keys WHERE device_id IN
+	  (SELECT id FROM devices WHERE sig='' AND last_seen < ?)`, cut)
+	s.db.Exec(`DELETE FROM devices WHERE sig='' AND last_seen < ?`, cut)
 }
 
 // SetPassword resets a password by nick. Used by the -passwd operator flag;

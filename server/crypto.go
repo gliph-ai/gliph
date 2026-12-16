@@ -347,8 +347,8 @@ func (s *Server) trustFrame(c *Conn) Frame {
 	devs, _ := s.St.DevicesForUser(c.user.ID)
 	master := s.St.MasterKey(c.user.ID)
 	d := map[string]any{"master": master, "devices": devs, "signed": false}
-	if c.device != "" {
-		sig, sealed, _ := s.St.deviceTrust(c.device)
+	if c.device() != "" {
+		sig, sealed, _ := s.St.deviceTrust(c.device())
 		d["signed"] = sig != "" && master != ""
 		if sig != "" {
 			d["sealed_master"] = sealed
@@ -358,6 +358,25 @@ func (s *Server) trustFrame(c *Conn) Frame {
 		d["can_establish"] = master == ""
 	}
 	return Frame{T: "device.trust", D: d}
+}
+
+// touchLiveDevices marks every device with an open socket as seen now.
+// last_seen otherwise moves only on device.hello, and a device can stay
+// connected for weeks: it must not look idle to the prune or the approval list.
+func (s *Server) touchLiveDevices() {
+	s.mu.RLock()
+	var ids []string
+	for _, list := range s.conns {
+		for _, c := range list {
+			if c.device() != "" {
+				ids = append(ids, c.device())
+			}
+		}
+	}
+	s.mu.RUnlock()
+	for _, id := range ids {
+		s.St.db.Exec(`UPDATE devices SET last_seen=? WHERE id=?`, now(), id)
+	}
 }
 
 // pushTrust tells every connection of an account where its devices stand,
@@ -380,13 +399,15 @@ func (s *Server) pushTrust(uid string) {
 // approving from it is the honest path, and a reset would strip it.
 func (s *Server) signedOnlineElsewhere(c *Conn) bool {
 	s.mu.RLock()
-	list := append([]*Conn(nil), s.conns[c.user.ID]...)
-	s.mu.RUnlock()
-	for _, o := range list {
-		if o.device == "" || o.device == c.device {
-			continue
+	var others []string
+	for _, o := range s.conns[c.user.ID] {
+		if o.device() != "" && o.device() != c.device() {
+			others = append(others, o.device())
 		}
-		if sig, _, _ := s.St.deviceTrust(o.device); sig != "" {
+	}
+	s.mu.RUnlock()
+	for _, dev := range others {
+		if sig, _, _ := s.St.deviceTrust(dev); sig != "" {
 			return true
 		}
 	}
@@ -401,7 +422,7 @@ func (s *Server) handleDeviceSign(c *Conn, raw json.RawMessage) error {
 		Sealed map[string]string `json:"sealed"`
 	}
 	json.Unmarshal(raw, &d)
-	if c.device == "" {
+	if c.device() == "" {
 		return errors.New("register a device first")
 	}
 	if len(d.Sigs) == 0 || len(d.Sigs) > 64 {
@@ -427,7 +448,7 @@ func (s *Server) handleDeviceSign(c *Conn, raw json.RawMessage) error {
 			return errors.New("another approved device of yours is online: approve this one from there")
 		}
 		// After a reset the only device the new key may sign is this one.
-		if len(d.Sigs) != 1 || d.Sigs[c.device] == "" {
+		if len(d.Sigs) != 1 || d.Sigs[c.device()] == "" {
 			return errors.New("a reset signs this device only")
 		}
 		master = d.Master
@@ -438,7 +459,7 @@ func (s *Server) handleDeviceSign(c *Conn, raw json.RawMessage) error {
 		// The first signer vouches for itself and for devices that predate
 		// signing, never for one that arrived after it.
 		for dev := range d.Sigs {
-			if dev != c.device && !byID[dev].Legacy {
+			if dev != c.device() && !byID[dev].Legacy {
 				return errors.New("only devices from before signing can be signed with a new key")
 			}
 		}
@@ -447,7 +468,7 @@ func (s *Server) handleDeviceSign(c *Conn, raw json.RawMessage) error {
 		if d.Master != "" && d.Master != current {
 			return errors.New("this account already has a signing key")
 		}
-		if sig, _, _ := s.St.deviceTrust(c.device); sig == "" {
+		if sig, _, _ := s.St.deviceTrust(c.device()); sig == "" {
 			return errors.New("this device is not approved, so it cannot approve another")
 		}
 		d.Master = ""
@@ -464,7 +485,7 @@ func (s *Server) handleDeviceSign(c *Conn, raw json.RawMessage) error {
 			return errors.New("sealed key too large")
 		}
 	}
-	if err := s.St.SignDevices(uid, d.Master, d.Reset, c.device, d.Sigs, d.Sealed); err != nil {
+	if err := s.St.SignDevices(uid, d.Master, d.Reset, c.device(), d.Sigs, d.Sealed); err != nil {
 		return err
 	}
 	s.pushTrust(uid)
@@ -499,7 +520,7 @@ func cmdDevices(c *Ctx) error {
 			if strings.ReplaceAll(deviceCode(d.Pubkey), "-", "") != want || want == "" {
 				continue
 			}
-			if c.Conn != nil && d.ID == c.Conn.device {
+			if c.Conn != nil && d.ID == c.Conn.device() {
 				return errors.New("that is this device: sign out instead")
 			}
 			if err := c.Srv.St.ForgetDevice(c.User.ID, d.ID); err != nil {
@@ -523,7 +544,7 @@ func cmdDevices(c *Ctx) error {
 			state = "WAITING: /approve it from an approved device"
 		}
 		this := ""
-		if c.Conn != nil && d.ID == c.Conn.device {
+		if c.Conn != nil && d.ID == c.Conn.device() {
 			this = " (this one)"
 		}
 		b.WriteString(fmt.Sprintf("\n  %s  %-10s %s%s", deviceCode(d.Pubkey), d.Name, state, this))
@@ -552,7 +573,7 @@ func (s *Server) handleCryptoFrame(c *Conn, typ string, raw json.RawMessage) boo
 			s.errTo(c, "", err)
 			return true
 		}
-		c.device = d.Device
+		c.setDevice(d.Device)
 		if fresh {
 			// Everyone else on the account learns there is a device waiting.
 			s.pushTrust(c.user.ID)
@@ -627,7 +648,7 @@ func (s *Server) handleCryptoFrame(c *Conn, typ string, raw json.RawMessage) boo
 			s.errTo(c, d.Channel, err)
 			return true
 		}
-		if c.device == "" {
+		if c.device() == "" {
 			s.errTo(c, d.Channel, errors.New("register a device first"))
 			return true
 		}
@@ -635,7 +656,7 @@ func (s *Server) handleCryptoFrame(c *Conn, typ string, raw json.RawMessage) boo
 			s.errTo(c, d.Channel, errors.New("bad key publication"))
 			return true
 		}
-		if sig, _, _ := s.St.deviceTrust(c.device); sig == "" {
+		if sig, _, _ := s.St.deviceTrust(c.device()); sig == "" {
 			s.errTo(c, d.Channel, errors.New("this device is not approved yet"))
 			return true
 		}
@@ -655,7 +676,7 @@ func (s *Server) handleCryptoFrame(c *Conn, typ string, raw json.RawMessage) boo
 				clean[dev] = w
 			}
 		}
-		if err := s.St.PutChannelKeys(d.Channel, d.Epoch, c.device, clean); err != nil {
+		if err := s.St.PutChannelKeys(d.Channel, d.Epoch, c.device(), clean); err != nil {
 			s.errTo(c, d.Channel, err)
 			return true
 		}
@@ -678,20 +699,20 @@ func (s *Server) handleCryptoFrame(c *Conn, typ string, raw json.RawMessage) boo
 			s.errTo(c, d.Channel, err)
 			return true
 		}
-		if c.device == "" {
+		if c.device() == "" {
 			s.errTo(c, d.Channel, errors.New("register a device first"))
 			return true
 		}
-		if owner, ok := s.St.DeviceOwner(c.device); !ok || owner != c.user.ID {
+		if owner, ok := s.St.DeviceOwner(c.device()); !ok || owner != c.user.ID {
 			s.errTo(c, d.Channel, errors.New("unknown device"))
 			return true
 		}
 		// An unapproved device gets nothing. The client is already showing why.
-		if sig, _, _ := s.St.deviceTrust(c.device); sig == "" {
+		if sig, _, _ := s.St.deviceTrust(c.device()); sig == "" {
 			c.Send(Frame{T: "keys", D: map[string]any{"channel": d.Channel, "keys": []any{}}})
 			return true
 		}
-		keys, err := s.St.ChannelKeysFor(d.Channel, c.device)
+		keys, err := s.St.ChannelKeysFor(d.Channel, c.device())
 		if err != nil {
 			s.errTo(c, d.Channel, err)
 			return true

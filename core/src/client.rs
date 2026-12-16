@@ -182,22 +182,34 @@ fn device_label(name: &str) -> String {
     }
 }
 
-/// "today", "yesterday" or "N days ago" for an RFC 3339 stamp.
-fn seen_ago(stamp: &str, now_ms: i64) -> String {
+/// Milliseconds since 1970 for a UTC RFC 3339 stamp (`2026-12-16T13:42:42Z`),
+/// as the server writes them. The core keeps no clock, so it parses its own.
+fn stamp_ms(stamp: &str) -> Option<i64> {
     let p = |a: usize, b: usize| stamp.get(a..b).and_then(|x| x.parse::<i64>().ok());
-    let (Some(y), Some(m), Some(d)) = (p(0, 4), p(5, 7), p(8, 10)) else { return "a while ago".into() };
+    let (y, m, d) = (p(0, 4)?, p(5, 7)?, p(8, 10)?);
+    let (hh, mm, ss) = (p(11, 13).unwrap_or(0), p(14, 16).unwrap_or(0), p(17, 19).unwrap_or(0));
     // Days since 1970-01-01 for a civil date (Howard Hinnant's days_from_civil).
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
     let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
     let day = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
-    match now_ms.div_euclid(86_400_000) - day {
+    Some(((day * 24 + hh) * 60 + mm) * 60_000 + ss * 1000)
+}
+
+/// "today", "yesterday" or "N days ago" for an RFC 3339 stamp.
+fn seen_ago(stamp: &str, now_ms: i64) -> String {
+    let Some(at) = stamp_ms(stamp) else { return "a while ago".into() };
+    match now_ms.div_euclid(86_400_000) - at.div_euclid(86_400_000) {
         i64::MIN..=0 => "today".into(),
         1 => "yesterday".into(),
         n => format!("{n} days ago"),
     }
 }
+
+/// A login lasts 90 days unused (server/store.go sessionTTL), so a device
+/// not seen for longer cannot be signed in to show its code.
+const STALE_MS: i64 = 90 * 86_400_000;
 
 /// `gliph://approve/<code>` as QR rows ('1' dark), for the unapproved
 /// device to show and a phone camera to open in Gliph, which then confirms and
@@ -1388,10 +1400,24 @@ impl Client {
             }
         }
 
+        let now = self.now_ms;
+        // An older server sends no last_seen: keep those rather than hide them.
+        let seen_within = |d: &DeviceKey, ms: i64| stamp_ms(&d.last_seen).is_none_or(|at| now - at <= ms);
         self.trust.pending = devices
             .iter()
-            .filter(|d| d.id != me.id && !d.signed())
-            .map(|d| PendingDevice { name: d.name.clone(), code: fingerprint(&d.pubkey) })
+            .filter(|d| d.id != me.id && !d.signed() && seen_within(d, STALE_MS))
+            .map(|d| PendingDevice {
+                name: device_label(&d.name).trim_start_matches("your ").to_string(),
+                code: fingerprint(&d.pubkey),
+            })
+            .collect();
+        // Only a device showing its code right now gets a line in the chat.
+        // The device bar already lists everyone waiting; repeating each of
+        // them as a notice on every connect is the same list twice.
+        let waiting_now: BTreeSet<String> = devices
+            .iter()
+            .filter(|d| d.id != me.id && !d.signed() && seen_within(d, 10 * 60_000))
+            .map(|d| fingerprint(&d.pubkey))
             .collect();
 
         if !self.trust.signed {
@@ -1417,7 +1443,7 @@ impl Client {
                 .trust
                 .pending
                 .iter()
-                .filter(|p| !self.trust.told.contains(&p.code))
+                .filter(|p| waiting_now.contains(&p.code) && !self.trust.told.contains(&p.code))
                 .cloned()
                 .collect();
             for p in fresh {
@@ -1425,7 +1451,8 @@ impl Client {
                 self.notice(
                     &format!(
                         "{} wants to read your encrypted channels. if it shows {}, type /approve {}",
-                        p.name, p.code, p.code
+                        p.name, p.code,
+                        p.code
                     ),
                     "info",
                 );
