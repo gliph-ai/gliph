@@ -153,12 +153,12 @@ Per-channel, in the server's SQLite + data dir (`server/room.go`, tables in
   `{lanes:[...]}`, 0.8s debounced saves) and **Sketch board** (embedded
   draw.io via its JSON postMessage protocol, `{xml}`, 1.2s debounce —
   `embed.diagrams.net` is whitelisted in both CSPs' frame-src). Both save
-  through `web/src/room/boardSaver.ts`: closing the board, the room or the page
-  saves what is waiting, a failed save is tried again for half a minute, and a
-  board that could not be loaded cannot be edited. What is left:
-  closing the whole page can lose the last second of edits on a board above
-  60 KB (the browser's limit for a request that outlives its page), or when
-  another save is still under way.
+  through `web/src/room/boardSaver.ts`: closing the board or the room saves
+  what is waiting, a save that fails goes again with the next edit and once
+  more on closing, and the person is told if that failed too. A board that could
+  not be loaded cannot be edited. Reloading or closing the whole page also
+  saves, except above 60 KB (the browser's limit for a request that outlives
+  its page) or while another save is still under way.
 - `GET/POST /api/room/notes?channel&room`, `DELETE /api/room/notes/{id}`,
   `GET /api/room/notes/{id}/audio` — the async voice-note wall for quiet
   rooms (office, garden). ≤120s, ≤5MB, 50 per room with overflow reaped

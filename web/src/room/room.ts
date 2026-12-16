@@ -12,7 +12,7 @@
  *  none of it is in the first paint — the Monaco deal (codepad.ts).
  */
 
-import { BoardSaver, GAVE_UP } from "./boardSaver";
+import { BoardSaver, LOST } from "./boardSaver";
 import { ROOMS } from "./engine.js";
 import { createRoom0Game, EMOTES } from "./three/game3d.js";
 import { LOOKS, parseLook, lookToString, hashString } from "./three/avatar3d.js";
@@ -73,9 +73,6 @@ const NOTE_COLORS = ["#f7e463", "#f9a8c9", "#8fd0ff", "#9fe6a0", "#ffb36b", "#c9
 const noteColor = (i: unknown): string =>
   NOTE_COLORS[Number.isInteger(i) ? (i as number) : -1] ?? NOTE_COLORS[0]!;
 const uid = () => Math.random().toString(36).slice(2, 10);
-/** By session, channel and board; they outlive the room (boardSaver.ts). */
-const boardSavers = new Map<string, BoardSaver>();
-window.addEventListener("pagehide", () => { for (const s of boardSavers.values()) void s.flush(); });
 const EMBED_ORIGIN = "https://embed.diagrams.net";
 const EMBED_URL = `${EMBED_ORIGIN}/?embed=1&proto=json&spin=1&ui=min&noSaveBtn=1`;
 
@@ -690,35 +687,19 @@ export function openRoom(ctx: RoomCtx, channel: string) {
   // ---- whiteboards ----
 
   let boardCleanup: (() => void) | null = null;
-  const session = () => `${ctx.api("")} ${ctx.user()?.id ?? ""}`;
-  const saver = (kind: string, delay: number) => {
-    const mine = session();
-    const key = `${mine} ${channel} ${kind}`;
-    const get = () => getBoard(kind).then((r) => r?.board?.data);
-    const put = async (data: unknown) => {
-      // A retry after switching team or account would go out under the new one.
-      if (session() !== mine) throw new Error("room api 401");
-      return saveBoard(kind, data);
-    };
-    const report = (problem: string | null) => {
-      const name = kind === "tasks" ? "This week" : "sketch";
-      if (closed) {
-        // Saved after the room closed: nothing needs this saver any more. (A
-        // room opened since has put its own report here, so it is not ours.)
-        if (!problem) boardSavers.delete(key);
-        else if (problem === GAVE_UP) ctx.notice(`could not save your last change to the ${name} board in room0`);
-      }
+  const saver = (kind: string, name: string, delay: number) => new BoardSaver(
+    () => getBoard(kind).then((r) => r?.board?.data),
+    (data) => saveBoard(kind, data),
+    delay,
+    (problem) => {
+      if (closed) { if (problem === LOST) ctx.notice(`${problem} to the ${name} board in room0`); }
       else if (boardOpen === kind) boardError(problem);
-      else if (problem === GAVE_UP) systemLog("could not save the board. Open it again to retry");
-    };
-    const had = boardSavers.get(key);
-    if (had) return Object.assign(had, { get, put, report });
-    const made = new BoardSaver(get, put, delay, report);
-    boardSavers.set(key, made);
-    return made;
-  };
-  const savers = { tasks: saver("tasks", 800), drawing: saver("drawing", 1200) };
-  const flushBoards = () => { void savers.tasks.flush(); void savers.drawing.flush(); };
+      else if (problem === LOST) systemLog(`${problem} to the ${name} board`);
+    },
+  );
+  const savers = { tasks: saver("tasks", "This week", 800), drawing: saver("drawing", "sketch", 1200) };
+  const leavePage = () => { void savers.tasks.flush(); void savers.drawing.flush(); };
+  window.addEventListener("pagehide", leavePage);
   const LOAD_FAILED = "could not load the board. Close it and open it again";
   function closeBoard() {
     boardCleanup?.();
@@ -849,7 +830,7 @@ export function openRoom(ctx: RoomCtx, channel: string) {
       })
       // Not read, or not a board we can draw: either way nobody edits it.
       .catch(() => { lanes = null; body.firstElementChild!.textContent = LOAD_FAILED; });
-    boardCleanup = flushBoards;
+    boardCleanup = () => savers.tasks.close();
   }
 
   // The right office whiteboard: embedded draw.io (diagrams.net). The diagram
@@ -888,7 +869,7 @@ export function openRoom(ctx: RoomCtx, channel: string) {
     window.addEventListener("message", onMsg);
     boardCleanup = () => {
       window.removeEventListener("message", onMsg);
-      flushBoards();
+      savers.drawing.close();
     };
   }
 
@@ -970,10 +951,10 @@ export function openRoom(ctx: RoomCtx, channel: string) {
     if (closed) return;
     closed = true;
     window.removeEventListener("keydown", onKey);
+    window.removeEventListener("pagehide", leavePage);
     ctx.setFrames(null);
     ctx.send({ t: "room.leave", d: { channel } });
     boardCleanup?.();
-    for (const [key, s] of boardSavers) if (s.idle) boardSavers.delete(key);
     if (recorder) { clearInterval(recorder.timer); recorder.ctrl.cancel(); }
     wallAudio?.pause();
     for (const url of audioUrls.values()) URL.revokeObjectURL(url);

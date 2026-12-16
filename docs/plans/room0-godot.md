@@ -74,10 +74,12 @@ Godot's navigation (Recast). Scripted filler characters are out for now.
   already delivers. Its approval rules stay as they are.
 - **To build in Substrate:** push agent status over the plugin connection.
   Today Gliph only learns it when someone types `/substrate status`.
-- **Privacy:** members see that an agent is blocked. Its question can hold code
-  or paths, so only the owner sees that. Substrate's channel posts have to
-  follow the same rule. Status carries the project and one word (working, blocked,
-  idle, offline) and nothing else.
+- **Questions are for everyone in the channel** (changed the same day; the first
+  decision was owner only). Substrate posts an agent's question there already,
+  cut to 400 characters, and the character shows that same line. A question can
+  hold code or paths, so linking a project shares those with the channel.
+  Status carries the project and one word (working, blocked, idle, offline) and
+  nothing else.
 - **Before any NPC ships, in Substrate:** tests that guests' messages wait for
   approval with the agent busy and idle, except where the owner turned on auto
   relay. Plugins also receive the sender's user id, so owners are not recognised
@@ -96,9 +98,9 @@ the same one over a local connection to the Gliph app.
 - **Chat** is a native Godot panel. Lines still go through the core, which
   encrypts them, so the keys stay out of the game.
 - **This week board** is rebuilt natively over the same `/api/room/board` data.
-- **Both boards lose work today,** and the port must not copy that. Closing one
-  right after an edit cancels the save, two people editing overwrite each other,
-  and a board that failed to load is overwritten by the next edit. Saves carry
+- **Two people editing a board still overwrite each other.** (Lost edits on
+  closing, and a failed load replacing the team's board, were fixed in the
+  Three.js room on 2026-12-16; the port keeps those rules.) Saves carry
   a whole-number revision and the server refuses an outdated one, or one without
   a revision, so the Three.js room has to send it from the same day. A refused
   save keeps the person's version beside the team's and lets them choose.
