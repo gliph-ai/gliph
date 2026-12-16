@@ -200,6 +200,13 @@ forgiving and less work, and declined.
   movement, and no tool on the list provides them. The options are compared
   under "Where the characters come from".
 
+### 2026-12-16: the people are MetaHumans
+
+About 12 finished people, each with a few outfits, imported with GoDNA Pro.
+People pick one, and nobody builds a face in the game. One character is made and
+measured first (see "The first playable"); if it looks wrong or runs slowly, the
+choice is looked at again before anything is built around it.
+
 ## Proposed, not decided
 
 - Loose items move freely; desks, chairs and boards return to their place when
@@ -262,7 +269,7 @@ is writing in Gliph alone.
   some platform, it is a local socket with a one-time secret, never passed on
   the command line.
 
-## Where the characters come from (recommended, not decided)
+## Where the characters come from
 
 Checked 2026-12-16. Epic's full licence would not load, so its row rests on the FAQ.
 
@@ -273,13 +280,13 @@ Checked 2026-12-16. Epic's full licence would not load, so its row rests on the 
 | **MakeHuman / MPFB2** | core assets CC0, can sit in the public repository; clothes are CC0 or CC-BY per pack | free | clearly less realistic |
 | **MetaPerson, Avaturn** | built from selfies that go to their servers (MetaPerson sells an offline version by quote); Avaturn keeps the rights | $800 a month each | wrong fit for a private team chat |
 
-**Recommended:** about 12 finished MetaHumans, each with a few outfits, that
-people pick from. Quality stays even, and nobody builds a face in the game.
+**Chosen:** MetaHuman with GoDNA Pro. What to know about it:
 
 - **GoDNA is young:** one developer, beta, updated for Godot 4.8 this month. Its
-  importer runs on Windows and Linux only, and the Unreal exporter is listed for
-  Windows, so making characters needs a Windows machine. The finished game runs
-  on every platform, by its own account. Not tried yet.
+  importer runs on Windows and Linux only. The Unreal exporter is listed for
+  Windows; it is plain editor Python, so it may work on a Mac, untested. Making
+  characters is planned on a Windows PC. The finished game runs on every
+  platform, by its own account. Not tried yet.
 - **Epic's licence changes often,** and its pages do not agree on the revenue
   limit for seats or on AI training. The FAQ allows work that involves AI. Read
   the binding text before buying, and make the characters with the version it
