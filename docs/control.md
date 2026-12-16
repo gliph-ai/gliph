@@ -161,22 +161,23 @@ page's origin to find its server.
 
 In an org the org's current role decides: its owners and admins are in every
 one of its teams, add people to them and sign on to them as owners, everyone
-else as members, whoever made the team. The assertion says `managed` and
-carries its mint time, so the team server demotes as well as promotes.
-Demoting an admin commits the role and a `pending_demotions` row per team
-together; each team's `POST /shard/tenants/{slug}/demote` drops the role,
-ends the account's sessions and records the time, after which an older
-assertion promotes nothing there. `Reconcile` retries a team that could not
-be reached, unless the account is an admin again by then. Org and team names
+else as members, whoever made the team. Role changes are ordered by one
+version, the `role_versions` sequence: every change in an org and every
+managed sign-on takes the next number. A change commits with a
+`pending_roles` row per team, delivered in the background to each team's
+`POST /shard/tenants/{slug}/role` and retried by `Reconcile`. A team keeps
+the newest version per email in `sso_roles` (also for someone who has not
+signed in there yet) and applies a change or a sign-on's role only if it is
+newer, so delivery may be late or out of order. Losing the role there ends
+the account's sessions on that team. Sign-on reads the role and takes its
+version under the lock role changes take. Org and team names
 together stay within the shard's 40 characters.
 
 An org's teams share a host, and the edge sends a host to one shard, so a new
 team joins its org's shard and one team of an org cannot be moved alone
 (moving a whole org is not built). Names the app serves at an org's root
 (`assets`, `fonts`, `admin`, `api` and the rest of `reservedTeam`) are not
-team names, and the shard serves the bundle's folders before any team path.
-The demotion cutoff lives in the team's `sso_demotions`, keyed by email, so it
-also holds for someone who never signed in there. The assertion says `managed`, so the team server demotes as
+team names, and the shard serves the bundle's folders before any team path. The assertion says `managed`, so the team server demotes as
 well as promotes, and demoting an admin calls `POST
 /shard/tenants/{slug}/demote` on every team of the org first, which drops the
 role and ends their sessions there. Org and team names together stay within

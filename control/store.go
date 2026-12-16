@@ -659,73 +659,11 @@ func (s *Store) OrgTeams(org string) ([]Server, error) {
 	return out, rows.Err()
 }
 
-// DemoteInOrg makes the account a member of the org and records a demotion
-// for every team of it, in one transaction: from the commit on, every
-// assertion says member, and Reconcile will reach every team.
-func (s *Store) DemoteInOrg(accountID, email, org string) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(`
-		INSERT INTO org_members(account_id,org,role) VALUES($1,$2,$3)
-		ON CONFLICT(account_id,org) DO UPDATE SET role=EXCLUDED.role`, accountID, org, OrgMember); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`
-		INSERT INTO pending_demotions(slug,email,org) SELECT slug,$2,$1 FROM servers WHERE org=$1
-		ON CONFLICT DO NOTHING`, org, email); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-type pendingDemotion struct{ Slug, Email, Org string }
-
-func (s *Store) PendingDemotions() ([]pendingDemotion, error) {
-	rows, err := s.db.Query(`SELECT slug,email,org FROM pending_demotions ORDER BY slug`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []pendingDemotion
-	for rows.Next() {
-		var d pendingDemotion
-		if err := rows.Scan(&d.Slug, &d.Email, &d.Org); err != nil {
-			return nil, err
-		}
-		out = append(out, d)
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) DemotionDone(slug, email string) {
-	s.db.Exec(`DELETE FROM pending_demotions WHERE slug=$1 AND email=$2`, slug, email)
-}
-
-// OrgRoleByEmail is OrgRole for an address; "" when not in the org.
-func (s *Store) OrgRoleByEmail(email, org string) string {
-	var role string
-	s.db.QueryRow(`SELECT m.role FROM org_members m JOIN accounts a ON a.id = m.account_id
-		WHERE a.email=$1 AND m.org=$2`, email, org).Scan(&role)
-	return role
-}
-
-// orgOfHost is the org a team address belongs to: "acme" for
-// "acme.gliph.chat/ops", "" for a team on its own host.
-func orgOfHost(host string) string {
-	h, _, ok := strings.Cut(host, "/")
-	if !ok {
-		return ""
-	}
-	label, _, _ := strings.Cut(h, ".")
-	return label
-}
-
-// PromoteInOrg sets an owner or admin role and drops any demotion of the same
-// account in that org that has not reached its shard yet, in one step.
-func (s *Store) PromoteInOrg(accountID, email, org, role string) error {
+// SetOrgRole sets the account's role in the org and queues the change for
+// every team of it, in one transaction, under the next role version. From the
+// commit on, every assertion says the new role, and pushRoles takes it to each
+// team, where a newer version wins whatever order they arrive in.
+func (s *Store) SetOrgRole(accountID, email, org, role string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -736,10 +674,61 @@ func (s *Store) PromoteInOrg(accountID, email, org, role string) error {
 		ON CONFLICT(account_id,org) DO UPDATE SET role=EXCLUDED.role`, accountID, org, role); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM pending_demotions WHERE org=$1 AND email=$2`, org, email); err != nil {
+	if _, err := tx.Exec(`
+		INSERT INTO pending_roles(slug,email,ver,admin)
+		SELECT slug, $2, nextval('role_versions'), $3 FROM servers WHERE org=$1
+		ON CONFLICT(slug,email) DO UPDATE SET ver=EXCLUDED.ver, admin=EXCLUDED.admin`,
+		org, email, role == OrgOwner || role == OrgAdmin); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// NextRoleVersion is the version a managed assertion carries.
+func (s *Store) NextRoleVersion() (int64, error) {
+	var v int64
+	err := s.db.QueryRow(`SELECT nextval('role_versions')`).Scan(&v)
+	return v, err
+}
+
+type pendingRole struct {
+	Slug, Email string
+	Ver         int64
+	Admin       bool
+}
+
+func (s *Store) PendingRoles() ([]pendingRole, error) {
+	rows, err := s.db.Query(`SELECT slug,email,ver,admin FROM pending_roles ORDER BY ver`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []pendingRole
+	for rows.Next() {
+		var d pendingRole
+		if err := rows.Scan(&d.Slug, &d.Email, &d.Ver, &d.Admin); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// RoleDelivered drops a delivered change, unless a newer one replaced it.
+func (s *Store) RoleDelivered(slug, email string, ver int64) {
+	s.db.Exec(`DELETE FROM pending_roles WHERE slug=$1 AND email=$2 AND ver=$3`, slug, email, ver)
+}
+
+
+// orgOfHost is the org a team address belongs to: "acme" for
+// "acme.gliph.chat/ops", "" for a team on its own host.
+func orgOfHost(host string) string {
+	h, _, ok := strings.Cut(host, "/")
+	if !ok {
+		return ""
+	}
+	label, _, _ := strings.Cut(h, ".")
+	return label
 }
 
 func (s *Store) OrgOwners(org string) int {

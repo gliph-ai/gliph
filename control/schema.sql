@@ -98,11 +98,17 @@ CREATE TABLE IF NOT EXISTS org_members (
 ALTER TABLE servers ADD COLUMN IF NOT EXISTS org text NOT NULL DEFAULT '';
 ALTER TABLE servers ADD COLUMN IF NOT EXISTS team text NOT NULL DEFAULT '';
 
--- A demotion each team of the org has not confirmed yet: retried by Reconcile
--- until the shard says done, unless the account is an admin again by then.
-CREATE TABLE IF NOT EXISTS pending_demotions (
+-- Org role changes, ordered. Every change and every managed sign-on takes the
+-- next number, and a team applies one only if it is newer than what it has,
+-- so delivery may be late or out of order.
+CREATE SEQUENCE IF NOT EXISTS role_versions;
+
+-- A role change each team of the org has not confirmed yet, retried by
+-- Reconcile. admin: the account runs the org's teams (owner or admin).
+CREATE TABLE IF NOT EXISTS pending_roles (
   slug  text NOT NULL REFERENCES servers(slug) ON DELETE CASCADE,
   email text NOT NULL,
-  org   text NOT NULL,
+  ver   bigint NOT NULL,
+  admin boolean NOT NULL,
   PRIMARY KEY (slug, email)
 );

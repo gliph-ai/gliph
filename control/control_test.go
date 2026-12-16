@@ -26,7 +26,7 @@ func testStore(t *testing.T) *Store {
 	// Every test starts from empty. CASCADE because memberships and sessions
 	// hang off both sides.
 	if _, err := st.db.Exec(
-		`TRUNCATE pending_demotions, memberships, org_members, orgs, account_sessions, servers, accounts, shards CASCADE`); err != nil {
+		`TRUNCATE pending_roles, memberships, org_members, orgs, account_sessions, servers, accounts, shards CASCADE`); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })

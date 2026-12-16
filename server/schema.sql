@@ -312,10 +312,13 @@ CREATE TABLE IF NOT EXISTS sso_spent (
   exp INTEGER NOT NULL
 );
 
--- When an org demoted an address on this team (shard.go demote), unix
--- seconds. A managed sign-on minted at or before it promotes nothing, whether
--- or not the address had an account here yet.
-CREATE TABLE IF NOT EXISTS sso_demotions (
+-- An org's role for an address on this team: the newest version the control
+-- plane sent (a role change or a managed sign-on, control/schema.sql
+-- role_versions) and whether it runs the team. An older version changes
+-- nothing, so changes may arrive late or out of order. Kept whether or not
+-- the address has an account here yet.
+CREATE TABLE IF NOT EXISTS sso_roles (
   email TEXT PRIMARY KEY,
-  at    INTEGER NOT NULL
+  ver   INTEGER NOT NULL DEFAULT 0,
+  admin INTEGER NOT NULL DEFAULT 0
 );

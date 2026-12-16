@@ -597,10 +597,13 @@ func (sh *Shard) sso(w http.ResponseWriter, r *http.Request, t *Tenant) {
 		fail(w, 403, err.Error())
 		return
 	}
-	tok, u, err := t.St.SSOSession(c.Email, c.Nick, c.Role == "owner", c.Managed, c.Iat)
+	tok, u, err := t.St.SSOSession(c.Email, c.Nick, c.Role == "owner", c.Managed, c.Ver)
 	if err != nil {
 		fail(w, 403, err.Error())
 		return
+	}
+	if u.lowered {
+		t.Srv.dropConns(u.ID) // connections opened as an admin
 	}
 	// Everyone lands in #general, the same way a registration does.
 	if ch, err := t.St.ChannelByName("general"); err == nil {
@@ -647,20 +650,25 @@ func (sh *Shard) shardRoutes(w http.ResponseWriter, r *http.Request) {
 		sh.setStatus(w, r, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/shard/tenants/"), "/status"))
 
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/shard/tenants/") &&
-		strings.HasSuffix(r.URL.Path, "/demote"):
-		sh.demote(w, r, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/shard/tenants/"), "/demote"))
+		strings.HasSuffix(r.URL.Path, "/role"):
+		sh.orgRole(w, r, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/shard/tenants/"), "/role"))
 
 	default:
 		fail(w, 404, "no such shard route")
 	}
 }
 
-// demote: an org admin was made a member, so on this team of the org they are
-// a member now, at once: the role drops and every session and connection they
-// hold here ends. Their next sign-on comes back as a member. Only a sign-on
-// account is touched, never a password one.
-func (sh *Shard) demote(w http.ResponseWriter, r *http.Request, slug string) {
-	var d struct{ Email string }
+// orgRole: the control plane says whether an address runs this team of its
+// org, at version ver. Applied only if newer than what the team has, so a
+// late or out-of-order change cannot undo a newer one. Taken away, the role
+// drops and every session and connection the account holds here ends. Only a
+// sign-on account is touched; the record holds for one not made yet.
+func (sh *Shard) orgRole(w http.ResponseWriter, r *http.Request, slug string) {
+	var d struct {
+		Email string
+		Ver   int64
+		Admin bool
+	}
 	json.NewDecoder(r.Body).Decode(&d)
 	var t *Tenant
 	for _, x := range sh.Tenants() {
@@ -672,29 +680,33 @@ func (sh *Shard) demote(w http.ResponseWriter, r *http.Request, slug string) {
 		fail(w, 404, "no such team")
 		return
 	}
+	if d.Ver <= 0 {
+		fail(w, 400, "a role change needs its version")
+		return
+	}
 	email := strings.ToLower(strings.TrimSpace(d.Email))
-	// The cutoff first, whether or not the address has an account here: an
-	// older assertion must not create an admin either.
-	if _, err := t.St.db.Exec(`INSERT INTO sso_demotions(email,at) VALUES(?,?)
-		ON CONFLICT(email) DO UPDATE SET at=excluded.at`, email, time.Now().Unix()); err != nil {
+	if err := t.St.applyOrgRole(email, d.Ver, d.Admin); err != nil {
 		fail(w, 500, err.Error())
 		return
 	}
-	var uid string
-	err := t.St.db.QueryRow(`SELECT id FROM users WHERE email=? AND sso=1`, email).Scan(&uid)
+	u := &User{}
+	err := t.St.db.QueryRow(`SELECT id,role FROM users WHERE email=? AND sso=1`, email).Scan(&u.ID, &u.Role)
 	if errors.Is(err, sql.ErrNoRows) {
-		writeJSON(w, 200, map[string]bool{"ok": true}) // no account here yet: the cutoff is enough
+		writeJSON(w, 200, map[string]bool{"ok": true}) // no account here yet: the record is enough
 		return
 	}
 	if err != nil {
 		fail(w, 500, err.Error())
 		return
 	}
-	if _, err := t.St.db.Exec(`UPDATE users SET role='member' WHERE id=? AND role='admin'`, uid); err != nil {
+	was := u.Role
+	if err := t.St.syncOrgRole(email, u); err != nil {
 		fail(w, 500, err.Error())
 		return
 	}
-	t.Srv.kick(uid)
+	if was == "admin" && u.Role != "admin" {
+		t.Srv.kick(u.ID)
+	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 

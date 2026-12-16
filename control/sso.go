@@ -35,23 +35,19 @@ type claims struct {
 	// org, whose admins are the org's. The shard then demotes as well as
 	// promotes. Without it a local admin made on the team stays one.
 	Managed bool `json:"managed,omitempty"`
-	// Iat is when it was minted, unix seconds. A team refuses to promote with
-	// one minted before the account was demoted there.
-	Iat int64 `json:"iat,omitempty"`
+	// Ver orders a managed assertion with the org's role changes (the
+	// role_versions sequence): a team applies its role only if it is newer
+	// than the last change it has.
+	Ver int64 `json:"ver,omitempty"`
 }
 
-func mintAssertion(priv ed25519.PrivateKey, slug, email, nick, role, jti string, now time.Time, managed ...bool) (string, error) {
-	raw, err := json.Marshal(claims{
-		Aud: slug, Email: email, Nick: nick, Exp: now.Add(assertionTTL).Unix(), Jti: jti, Role: role,
-		Managed: len(managed) > 0 && managed[0],
-	})
-	if len(managed) > 0 && managed[0] {
-		// Only a managed one needs it; the pinned wire format stays as it was.
-		var c claims
-		json.Unmarshal(raw, &c)
-		c.Iat = now.Unix()
-		raw, err = json.Marshal(c)
+func mintAssertion(priv ed25519.PrivateKey, slug, email, nick, role, jti string, now time.Time, ver ...int64) (string, error) {
+	c := claims{Aud: slug, Email: email, Nick: nick, Exp: now.Add(assertionTTL).Unix(), Jti: jti, Role: role}
+	if len(ver) > 0 && ver[0] > 0 {
+		// Only a managed one carries these; the pinned wire format is unchanged.
+		c.Managed, c.Ver = true, ver[0]
 	}
+	raw, err := json.Marshal(c)
 	if err != nil {
 		return "", err
 	}

@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -257,86 +258,86 @@ func TestAnAssertionWorksOnce(t *testing.T) {
 	}
 }
 
-// In an org the control plane decides the role both ways: an admin demoted in
-// the org signs in as a member. Without "managed", a local admin stays one.
-func TestAManagedSignOnDemotesAsWellAsPromotes(t *testing.T) {
+// In an org the control plane decides the role both ways, ordered by version:
+// a sign-on applies its role only if newer than the last change the team has,
+// and a change pushed to the team applies the same way. Without "managed", a
+// local admin stays one.
+func TestOrgRolesApplyNewestFirst(t *testing.T) {
 	sh, priv := ssoShard(t)
-	sign := func(role string, managed bool) string {
+	acme := sh.tenantFor("acme.gliph.chat")
+	sign := func(role string, managed bool, ver int64) (string, string) {
 		w := redeem(sh, "acme.gliph.chat", signAssertion(t, priv, ssoClaims{Jti: id("j"),
-			Aud: "acme", Email: "dana@example.com", Nick: "dana", Role: role, Managed: managed,
+			Aud: "acme", Email: "dana@example.com", Nick: "dana", Role: role, Managed: managed, Ver: ver,
 			Exp: time.Now().Add(time.Minute).Unix(),
 		}))
 		var got struct {
-			User struct{ Role string } `json:"user"`
+			Token string
+			User  struct{ Role string } `json:"user"`
 		}
 		json.Unmarshal(w.Body.Bytes(), &got)
-		return got.User.Role
+		return got.User.Role, got.Token
 	}
-	if r := sign("owner", true); r != "admin" {
-		t.Fatalf("org admin: %q", r)
+	push := func(ver int64, admin bool) {
+		r := httptest.NewRequest("POST", "/shard/tenants/acme/role",
+			strings.NewReader(fmt.Sprintf(`{"email":"Dana@example.com","ver":%d,"admin":%t}`, ver, admin)))
+		r.Header.Set("Authorization", "Bearer shhh")
+		w := httptest.NewRecorder()
+		sh.ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatalf("role push: %d %s", w.Code, w.Body)
+		}
 	}
-	if r := sign("member", false); r != "admin" {
+	role := func() string {
+		var r string
+		acme.St.db.QueryRow(`SELECT role FROM users WHERE email=?`, "dana@example.com").Scan(&r)
+		return r
+	}
+
+	if r, _ := sign("owner", true, 10); r != "admin" {
+		t.Fatalf("org admin signs on: %q", r)
+	}
+	if r, _ := sign("member", false, 0); r != "admin" {
 		t.Fatalf("an unmanaged sign-on demoted: %q", r)
 	}
-	if r := sign("member", true); r != "member" {
-		t.Fatalf("a demoted org admin: %q", r)
+	_, tok := sign("owner", true, 11)
+	// Demoted at 12: the role drops and the session in hand stops working.
+	push(12, false)
+	if role() != "member" {
+		t.Fatalf("after the demotion: %q", role())
 	}
-}
-
-// Demoted in the org means demoted on its teams at once: the shard drops the
-// role and every session, so the token in hand stops working.
-func TestADemotionEndsTheAdminsSessions(t *testing.T) {
-	sh, priv := ssoShard(t)
-	w := redeem(sh, "acme.gliph.chat", signAssertion(t, priv, ssoClaims{Jti: id("j"),
-		Aud: "acme", Email: "dana@example.com", Nick: "dana", Role: "owner", Managed: true,
-		Exp: time.Now().Add(time.Minute).Unix(),
-	}))
-	var got struct{ Token string }
-	json.Unmarshal(w.Body.Bytes(), &got)
-	r := httptest.NewRequest("POST", "/shard/tenants/acme/demote", strings.NewReader(`{"email":"Dana@example.com"}`))
-	r.Header.Set("Authorization", "Bearer shhh")
-	d := httptest.NewRecorder()
-	sh.ServeHTTP(d, r)
-	if d.Code != 200 {
-		t.Fatalf("demote: %d %s", d.Code, d.Body)
-	}
-	acme := sh.tenantFor("acme.gliph.chat")
-	if _, err := acme.St.UserByToken(got.Token); err == nil {
+	if _, err := acme.St.UserByToken(tok); err == nil {
 		t.Fatal("the admin's session outlived the demotion")
 	}
-	var role string
-	acme.St.db.QueryRow(`SELECT role FROM users WHERE email=?`, "dana@example.com").Scan(&role)
-	if role != "member" {
-		t.Fatalf("role after demotion: %q", role)
+	// A newer sign-on that says member ends the admin sessions too.
+	_, tok2 := sign("owner", true, 30)
+	if r, _ := sign("member", true, 31); r != "member" {
+		t.Fatalf("a managed member sign-on: %q", r)
 	}
-}
-
-// An admin assertion minted before a demotion cannot undo it, even redeemed
-// after: the team remembers when it demoted the account.
-func TestAnAssertionFromBeforeADemotionPromotesNothing(t *testing.T) {
-	sh, priv := ssoShard(t)
-	sign := func(iat int64) string {
-		w := redeem(sh, "acme.gliph.chat", signAssertion(t, priv, ssoClaims{Jti: id("j"),
-			Aud: "acme", Email: "dana@example.com", Nick: "dana", Role: "owner", Managed: true, Iat: iat,
-			Exp: time.Now().Add(time.Minute).Unix(),
-		}))
-		var got struct {
-			User struct{ Role string } `json:"user"`
-		}
-		json.Unmarshal(w.Body.Bytes(), &got)
-		return got.User.Role
+	if _, err := acme.St.UserByToken(tok2); err == nil {
+		t.Fatal("an admin session outlived a sign-on that lowered the role")
 	}
-	before := time.Now().Unix() - 30
-	if r := sign(before); r != "admin" {
-		t.Fatalf("first sign-on: %q", r)
-	}
-	r := httptest.NewRequest("POST", "/shard/tenants/acme/demote", strings.NewReader(`{"email":"dana@example.com"}`))
-	r.Header.Set("Authorization", "Bearer shhh")
-	sh.ServeHTTP(httptest.NewRecorder(), r)
-	if r := sign(before); r != "member" {
+	push(32, false)
+	// An assertion minted before it (11) promotes nothing, even redeemed now.
+	if r, _ := sign("owner", true, 11); r != "member" {
 		t.Fatalf("an assertion from before the demotion promoted: %q", r)
 	}
-	if r := sign(time.Now().Unix() + 1); r != "admin" {
-		t.Fatalf("one minted after a re-promotion: %q", r)
+	// Promoted again at 34; a demotion at 33, delivered late, changes nothing.
+	push(34, true)
+	push(33, false)
+	if role() != "admin" {
+		t.Fatalf("a late, older demotion undid a newer promotion: %q", role())
+	}
+	// Somebody never signed in here is demoted all the same: an older owner
+	// assertion cannot make them an admin when they arrive.
+	r := httptest.NewRequest("POST", "/shard/tenants/acme/role",
+		strings.NewReader(`{"email":"omar@example.com","ver":40,"admin":false}`))
+	r.Header.Set("Authorization", "Bearer shhh")
+	sh.ServeHTTP(httptest.NewRecorder(), r)
+	w := redeem(sh, "acme.gliph.chat", signAssertion(t, priv, ssoClaims{Jti: id("j"),
+		Aud: "acme", Email: "omar@example.com", Nick: "omar", Role: "owner", Managed: true, Ver: 39,
+		Exp: time.Now().Add(time.Minute).Unix(),
+	}))
+	if !strings.Contains(w.Body.String(), `"role":"member"`) {
+		t.Fatalf("an older assertion made a newcomer admin: %s", w.Body)
 	}
 }

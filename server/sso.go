@@ -48,9 +48,9 @@ type ssoClaims struct {
 	// Managed: the control plane decides the role both ways (a team in an
 	// org, run by the org's admins), so a member here is demoted too.
 	Managed bool `json:"managed,omitempty"`
-	// Iat: when the control plane minted it. A managed owner assertion minted
-	// at or before the account's demotion here promotes nothing.
-	Iat int64 `json:"iat,omitempty"`
+	// Ver orders a managed assertion with the org's role changes: its role
+	// applies here only if it is newer than the last one this team has.
+	Ver int64 `json:"ver,omitempty"`
 }
 
 var errNoSSO = errors.New("this server does not accept single sign-on")
@@ -118,7 +118,7 @@ func (s *Store) PruneSpentAssertions(now time.Time) {
 // vouched for, and mints an ordinary session for it. Everything downstream —
 // every channel, every permission check — sees a normal user row, because it is
 // one.
-func (s *Store) SSOSession(email, wantNick string, owner, managed bool, iat int64) (string, *User, error) {
+func (s *Store) SSOSession(email, wantNick string, owner, managed bool, ver int64) (string, *User, error) {
 	email = strings.TrimSpace(strings.ToLower(email))
 	if email == "" {
 		return "", nil, errors.New("no email")
@@ -140,39 +140,32 @@ func (s *Store) SSOSession(email, wantNick string, owner, managed bool, iat int6
 	if err != nil {
 		return "", nil, err
 	}
-	// The control plane is the authority on who owns the team, so an owner is
-	// made admin here, on the first sign-in and on any after a promotion. It
-	// never demotes: a local admin made here stays one.
-	//
-	// A managed assertion minted at or before a demotion here promotes
-	// nothing. The cutoff is checked in the same statement that promotes, so
-	// a demotion landing between a read and the write cannot be undone.
-	if owner && u.Role != "admin" {
-		q, args := `UPDATE users SET role='admin' WHERE id=?`, []any{u.ID}
-		if managed {
-			q += ` AND NOT EXISTS(SELECT 1 FROM sso_demotions WHERE email=? AND at >= ?)`
-			args = append(args, email, iat)
-		}
-		res, err := s.db.Exec(q, args...)
-		if err != nil {
+	if managed {
+		// A team of an org: the org decides the role both ways, newest
+		// version wins (sso_roles).
+		if err := s.applyOrgRole(email, ver, owner); err != nil {
 			return "", nil, err
 		}
-		if n, _ := res.RowsAffected(); n == 1 {
-			u.Role = "admin"
-		}
-	}
-	// In an org the org's admins run its teams: one demoted there is
-	// demoted here on their next sign-in, as is one whose assertion is
-	// older than their demotion.
-	stale := false
-	if managed && owner && u.Role == "admin" {
-		s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sso_demotions WHERE email=? AND at >= ?)`, email, iat).Scan(&stale)
-	}
-	if managed && (!owner || stale) && u.Role == "admin" {
-		if _, err := s.db.Exec(`UPDATE users SET role='member' WHERE id=?`, u.ID); err != nil {
+		was := u.Role
+		if err := s.syncOrgRole(email, u); err != nil {
 			return "", nil, err
 		}
-		u.Role = "member"
+		if was == "admin" && u.Role != "admin" {
+			// Lowered here: every session minted as an admin ends, before the
+			// new one is made. The caller closes the live connections.
+			if _, err := s.db.Exec(`DELETE FROM sessions WHERE user_id=?`, u.ID); err != nil {
+				return "", nil, err
+			}
+			u.lowered = true
+		}
+	} else if owner && u.Role != "admin" {
+		// The control plane is the authority on who owns the team, so an
+		// owner is made admin here, on the first sign-in and on any after a
+		// promotion. It never demotes: a local admin made here stays one.
+		if _, err := s.db.Exec(`UPDATE users SET role='admin' WHERE id=?`, u.ID); err != nil {
+			return "", nil, err
+		}
+		u.Role = "admin"
 	}
 	if u.Susp {
 		return "", nil, errors.New("account suspended")
@@ -231,4 +224,28 @@ func (s *Store) createSSOUser(email, wantNick string) (*User, error) {
 		nick = fmt.Sprintf("%s%d", base, i+2)
 	}
 	return nil, errors.New("could not find a free nick")
+}
+
+// applyOrgRole records an org role for an address at version ver, if newer
+// than what this team has. Reports whether it applied.
+func (s *Store) applyOrgRole(email string, ver int64, admin bool) error {
+	a := 0
+	if admin {
+		a = 1
+	}
+	_, err := s.db.Exec(`INSERT INTO sso_roles(email,ver,admin) VALUES(?,?,?)
+		ON CONFLICT(email) DO UPDATE SET ver=excluded.ver, admin=excluded.admin
+		WHERE sso_roles.ver < excluded.ver`, email, ver, a)
+	return err
+}
+
+// syncOrgRole sets the account's role from the newest org role recorded, in
+// one statement, so two writers racing both leave the newest one in place.
+func (s *Store) syncOrgRole(email string, u *User) error {
+	if _, err := s.db.Exec(`UPDATE users SET role = CASE
+		WHEN (SELECT admin FROM sso_roles WHERE email=?) = 1 THEN 'admin' ELSE 'member' END
+		WHERE id=?`, email, u.ID); err != nil {
+		return err
+	}
+	return s.db.QueryRow(`SELECT role FROM users WHERE id=?`, u.ID).Scan(&u.Role)
 }

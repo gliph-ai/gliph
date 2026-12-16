@@ -663,6 +663,11 @@ func (s *Server) dropAll() {
 
 func (s *Server) kick(uid string) {
 	s.St.db.Exec(`DELETE FROM sessions WHERE user_id=?`, uid)
+	s.dropConns(uid)
+}
+
+// dropConns closes every live connection of the account; its sessions stay.
+func (s *Server) dropConns(uid string) {
 	s.mu.RLock()
 	list := append([]*Conn(nil), s.conns[uid]...)
 	s.mu.RUnlock()

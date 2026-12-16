@@ -32,7 +32,8 @@ type API struct {
 	// demotion checked against the role cannot reach a shard after a
 	// promotion that overtook it. ponytail: one control process; an advisory
 	// lock on a held connection if it ever runs as several.
-	roles sync.Mutex
+	roles   sync.Mutex
+	pushing sync.Mutex
 }
 
 // tooMany counts a hit on every key and answers 429 when any is over its
@@ -84,7 +85,7 @@ func (a *API) Reconcile() {
 			log.Printf("status for %s still not on its shard: %v", slug, err)
 		}
 	}
-	a.pushDemotions()
+	a.pushRoles()
 }
 
 // sendCode mails a fresh verification code to the account's address.
@@ -466,7 +467,9 @@ func (a *API) Routes() http.Handler {
 			fail(w, code, msg)
 			return
 		}
-		a.pushDemotions()
+		// Delivered in the background: the role has changed already, and
+		// every assertion says so. Reconcile retries what does not arrive.
+		go a.pushRoles()
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	})
 
@@ -548,6 +551,10 @@ func (a *API) Routes() http.Handler {
 		if acc == nil {
 			return
 		}
+		// Membership, role and version all under the lock role changes take:
+		// a change is either before all three or after all three.
+		a.roles.Lock()
+		defer a.roles.Unlock()
 		v, err := a.St.Membership(acc.ID, r.PathValue("slug"))
 		if err != nil {
 			fail(w, 403, "you are not in that team")
@@ -573,7 +580,14 @@ func (a *API) Routes() http.Handler {
 				role = "owner"
 			}
 		}
-		assertion, err := mintAssertion(a.Priv, v.Slug, acc.Email, v.Nick, role, token(), time.Now(), v.Org != "")
+		var ver int64
+		if v.Org != "" {
+			if ver, err = a.St.NextRoleVersion(); err != nil {
+				fail(w, 500, err.Error())
+				return
+			}
+		}
+		assertion, err := mintAssertion(a.Priv, v.Slug, acc.Email, v.Nick, role, token(), time.Now(), ver)
 		if err != nil {
 			fail(w, 500, err.Error())
 			return
@@ -690,11 +704,9 @@ func (a *API) Routes() http.Handler {
 // validSlug is a DNS label: a-z, 0-9 and "-", 1-40 long, never starting or
 // ending with "-" (-.gliph.chat is not a hostname).
 // changeOrgRole is every rule for changing a role in an org, against the
-// roles as they are now. The caller holds a.roles. Made a member from an
-// admin, the target stops running the org's teams now, not at their next
-// sign-on: the role and a pending demotion per team commit together, so every
-// assertion minted from then on says member, and pushDemotions takes it to
-// each team. A promotion takes back a demotion still on its way.
+// roles as they are now. The caller holds a.roles. The change is queued for
+// every team under the next role version (SetOrgRole): a demoted admin stops
+// running the org's teams now, not at their next sign-on.
 func (a *API) changeOrgRole(actorID string, target *Account, org, want string) (int, string) {
 	mine, _ := a.St.OrgRole(actorID, org)
 	if mine != OrgOwner && mine != OrgAdmin {
@@ -713,13 +725,10 @@ func (a *API) changeOrgRole(actorID string, target *Account, org, want string) (
 		return 409, "an org keeps at least one owner"
 	}
 	var err error
-	switch {
-	case want == OrgMember && (had == OrgOwner || had == OrgAdmin):
-		err = a.St.DemoteInOrg(target.ID, target.Email, org)
-	case want == OrgMember:
-		err = a.St.JoinOrg(target.ID, org)
-	default:
-		err = a.St.PromoteInOrg(target.ID, target.Email, org, want)
+	if had == "" && want == OrgMember {
+		err = a.St.JoinOrg(target.ID, org) // a new member: no team runs them yet
+	} else if had != want {
+		err = a.St.SetOrgRole(target.ID, target.Email, org, want)
 	}
 	if err != nil {
 		return 500, err.Error()
@@ -727,29 +736,26 @@ func (a *API) changeOrgRole(actorID string, target *Account, org, want string) (
 	return 200, ""
 }
 
-// pushDemotions sends every demotion a team has not confirmed. One that the
-// account has since been promoted out of is dropped, not sent.
-func (a *API) pushDemotions() {
-	a.roles.Lock()
-	defer a.roles.Unlock()
-	pending, err := a.St.PendingDemotions()
+// pushRoles sends every role change a team has not confirmed. Each carries
+// its version and the team keeps the newest, so delivery needs no lock and
+// may be late or out of order.
+func (a *API) pushRoles() {
+	a.pushing.Lock() // one delivery pass at a time; never a.roles
+	defer a.pushing.Unlock()
+	pending, err := a.St.PendingRoles()
 	if err != nil {
 		return
 	}
 	for _, d := range pending {
-		if role := a.St.OrgRoleByEmail(d.Email, d.Org); role == OrgOwner || role == OrgAdmin {
-			a.St.DemotionDone(d.Slug, d.Email)
-			continue
-		}
 		sh, err := a.St.ShardFor(d.Slug)
 		if err == nil {
-			err = demoteOnShard(sh, d.Slug, d.Email)
+			err = roleOnShard(sh, d.Slug, d.Email, d.Ver, d.Admin)
 		}
 		if err != nil {
-			log.Printf("demotion on %s still not on its shard: %v", d.Slug, err)
+			log.Printf("role change on %s still not on its shard: %v", d.Slug, err)
 			continue
 		}
-		a.St.DemotionDone(d.Slug, d.Email)
+		a.St.RoleDelivered(d.Slug, d.Email, d.Ver)
 	}
 }
 

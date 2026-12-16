@@ -207,6 +207,9 @@ type User struct {
 	Role  string `json:"role"`
 	Away  string `json:"away,omitempty"`
 	Susp  bool   `json:"-"`
+	// lowered: this sign-on took an org admin's role away (sso.go), so the
+	// caller closes the connections opened as an admin.
+	lowered bool
 }
 
 var ErrNotFound = errors.New("not found")
