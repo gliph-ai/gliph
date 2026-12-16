@@ -77,3 +77,32 @@ CREATE TABLE IF NOT EXISTS memberships (
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (account_id, slug)
 );
+
+-- Orgs: the admin unit above teams. An org lives at <org>.<domain>, and each
+-- of its teams at <org>.<domain>/<team>, with its own database like any team.
+-- org_members says who is in the org and who runs it (owner | admin | member);
+-- team membership stays in memberships, one row per team.
+CREATE TABLE IF NOT EXISTS orgs (
+  slug       text PRIMARY KEY,
+  name       text NOT NULL,
+  created_by text NOT NULL DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS org_members (
+  account_id text NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  org        text NOT NULL REFERENCES orgs(slug) ON DELETE CASCADE,
+  role       text NOT NULL DEFAULT 'member',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (account_id, org)
+);
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS org text NOT NULL DEFAULT '';
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS team text NOT NULL DEFAULT '';
+
+-- A demotion each team of the org has not confirmed yet: retried by Reconcile
+-- until the shard says done, unless the account is an admin again by then.
+CREATE TABLE IF NOT EXISTS pending_demotions (
+  slug  text NOT NULL REFERENCES servers(slug) ON DELETE CASCADE,
+  email text NOT NULL,
+  org   text NOT NULL,
+  PRIMARY KEY (slug, email)
+);

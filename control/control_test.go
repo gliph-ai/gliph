@@ -26,7 +26,7 @@ func testStore(t *testing.T) *Store {
 	// Every test starts from empty. CASCADE because memberships and sessions
 	// hang off both sides.
 	if _, err := st.db.Exec(
-		`TRUNCATE memberships, account_sessions, servers, accounts, shards CASCADE`); err != nil {
+		`TRUNCATE pending_demotions, memberships, org_members, orgs, account_sessions, servers, accounts, shards CASCADE`); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
@@ -728,5 +728,108 @@ func TestMovingATeamIsOneCommand(t *testing.T) {
 	}
 	if sh, _ := st.ShardFor("acme"); sh.Name != "b" {
 		t.Fatalf("a failed move repointed the team to %s", sh.Name)
+	}
+}
+
+// ---- orgs ----
+
+// An org is the admin unit: its owner and admins make teams at
+// <org>.<domain>/<team> and decide who is in each. A member sees, and can
+// sign in to, only the teams they were added to.
+func TestAnOrgsAdminsMakeTeamsAndPickTheirMembers(t *testing.T) {
+	st := testStore(t)
+	a, _ := testAPI(t, st)
+	shard := fakeShard(t, "s3cret")
+	st.AddShard(Shard{Name: "chuckles-1", Pool: "shared", BaseURL: shard.URL, Secret: "s3cret", Capacity: 50, Accepting: true})
+
+	boss := signupToken(t, a, "boss@example.com")
+	dana := signupToken(t, a, "dana@example.com")
+	signupToken(t, a, "omar@example.com")
+
+	if w := call(a, "POST", "/api/orgs", boss, `{"slug":"orchard","name":"Orchard"}`); w.Code != 200 {
+		t.Fatalf("create org: %d %s", w.Code, w.Body)
+	}
+	if w := call(a, "POST", "/api/orgs", dana, `{"slug":"orchard"}`); w.Code != 409 {
+		t.Fatalf("a taken org name got %d", w.Code)
+	}
+	if w := call(a, "POST", "/api/orgs", boss, `{"slug":"or--chard"}`); w.Code != 400 {
+		t.Fatalf("an org name with -- got %d", w.Code)
+	}
+	var ops struct{ Server Server }
+	for _, team := range []string{"ops", "sales"} {
+		w := call(a, "POST", "/api/orgs/orchard/teams", boss, `{"team":"`+team+`","nick":"boss"}`)
+		if w.Code != 200 {
+			t.Fatalf("create team %s: %d %s", team, w.Code, w.Body)
+		}
+		if team == "ops" {
+			json.Unmarshal(w.Body.Bytes(), &ops)
+		}
+	}
+	if ops.Server.Host != "orchard.gliph.chat/ops" || ops.Server.Slug != "orchard--ops" || ops.Server.Org != "orchard" {
+		t.Fatalf("team = %+v", ops.Server)
+	}
+	// A team on its own host cannot take the org's address, nor an org a team's.
+	if w := call(a, "POST", "/api/servers", dana, `{"slug":"orchard"}`); w.Code != 409 {
+		t.Fatalf("a team at the org's address got %d", w.Code)
+	}
+
+	// Somebody outside the org makes nothing in it.
+	if w := call(a, "POST", "/api/orgs/orchard/teams", dana, `{"team":"x"}`); w.Code != 403 {
+		t.Fatalf("an outsider made a team: %d", w.Code)
+	}
+	// The owner makes dana an admin; an admin adds members, not admins.
+	if w := call(a, "POST", "/api/orgs/orchard/members", boss, `{"email":"dana@example.com","role":"admin"}`); w.Code != 200 {
+		t.Fatalf("make admin: %d %s", w.Code, w.Body)
+	}
+	if w := call(a, "POST", "/api/orgs/orchard/members", dana, `{"email":"omar@example.com","role":"admin"}`); w.Code != 403 {
+		t.Fatalf("an admin made an admin: %d", w.Code)
+	}
+	if w := call(a, "POST", "/api/orgs/orchard/members", dana, `{"email":"boss@example.com","role":"member"}`); w.Code != 403 {
+		t.Fatalf("an admin demoted the owner: %d", w.Code)
+	}
+	// An org admin adds omar to ops only: omar joins the org and sees ops.
+	if w := call(a, "POST", "/api/servers/orchard--ops/members", dana, `{"email":"omar@example.com","nick":"omar"}`); w.Code != 200 {
+		t.Fatalf("org admin adds to a team: %d %s", w.Code, w.Body)
+	}
+	omar, _, _ := st.Login("omar@example.com", "hunter2hunter2")
+	list := call(a, "GET", "/api/servers", omar, "").Body.String()
+	if !strings.Contains(list, `"orchard.gliph.chat/ops"`) || strings.Contains(list, "sales") {
+		t.Fatalf("omar's teams: %s", list)
+	}
+	if !strings.Contains(call(a, "GET", "/api/orgs", omar, "").Body.String(), `"role":"member"`) {
+		t.Fatal("omar did not join the org as a member")
+	}
+	// Sign-on reaches the team at its path, and only the teams omar is in.
+	w := call(a, "POST", "/api/servers/orchard--ops/sso", omar, "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"host":"https://orchard.gliph.chat/ops"`) {
+		t.Fatalf("sso ops: %d %s", w.Code, w.Body)
+	}
+	if w := call(a, "POST", "/api/servers/orchard--sales/sso", omar, ""); w.Code != 403 {
+		t.Fatalf("sso into a team omar is not in: %d", w.Code)
+	}
+	// Dana makes a team, so she is its owner; demoted to member, she adds
+	// nobody to it, and her sign-on to it says member.
+	if w := call(a, "POST", "/api/orgs/orchard/teams", dana, `{"team":"design","nick":"dana"}`); w.Code != 200 {
+		t.Fatalf("admin makes a team: %d %s", w.Code, w.Body)
+	}
+	if w := call(a, "POST", "/api/orgs/orchard/members", boss, `{"email":"dana@example.com","role":"member"}`); w.Code != 200 {
+		t.Fatalf("owner demotes admin: %d %s", w.Code, w.Body)
+	}
+	if w := call(a, "POST", "/api/servers/orchard--design/members", dana, `{"email":"omar@example.com"}`); w.Code != 403 {
+		t.Fatalf("a demoted admin still adds people: %d", w.Code)
+	}
+	w = call(a, "POST", "/api/servers/orchard--design/sso", dana, "")
+	var sso struct{ Assertion string }
+	json.Unmarshal(w.Body.Bytes(), &sso)
+	payload, _ := base64.RawURLEncoding.DecodeString(strings.Split(sso.Assertion, ".")[0])
+	if !strings.Contains(string(payload), `"role":"member"`) {
+		t.Fatalf("a demoted admin's sign-on: %s", payload)
+	}
+	// The owner was never added to design, and runs it all the same.
+	if !strings.Contains(call(a, "GET", "/api/servers", boss, "").Body.String(), `"orchard.gliph.chat/design"`) {
+		t.Fatal("the org owner does not see a team someone else made")
+	}
+	if w := call(a, "POST", "/api/servers/orchard--design/sso", boss, ""); w.Code != 200 {
+		t.Fatalf("the org owner signs on to every team: %d %s", w.Code, w.Body)
 	}
 }

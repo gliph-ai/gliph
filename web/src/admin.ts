@@ -11,11 +11,12 @@
  * dev. No router library: history.pushState plus one popstate listener is the
  * whole mechanism, and this page has exactly seven destinations. */
 
+import { pageBase, pageServer } from "./base";
 import "./theme.css";
 import "./admin.css";
 import { esc } from "./escape.ts";
 import { icons } from "./icons.ts";
-import { clearSession, session } from "./session.ts";
+import { clearSession, pageSession } from "./session.ts";
 
 const LS = { theme: "gliph.theme" };
 
@@ -26,7 +27,7 @@ const LS = { theme: "gliph.theme" };
 const enc = (s: string) => encodeURIComponent(s);
 
 const server = () =>
-  session().server || (location.protocol.startsWith("http") ? location.origin : "");
+  pageSession().server || pageServer();
 
 type User = {
   id: string; nick: string; email: string; role: string;
@@ -60,7 +61,7 @@ const CREATE: Partial<Record<Tab, [act: string, label: string]>> = {
 };
 
 const app = document.getElementById("app")!;
-let token = session().token;
+let token = pageSession().token;
 let me: { nick: string; role: string } | null = null;
 let tab: Tab = "dashboard";
 let q = "";        // the filter box, shared by every list
@@ -84,11 +85,11 @@ document.documentElement.dataset.theme = localStorage.getItem(LS.theme) ?? "crem
 /** /admin/users → "users". Anything unrecognised (including a bare /admin, or
  *  the legacy /admin.html bookmark) lands on the dashboard. */
 function tabFromPath(): Tab {
-  const seg = location.pathname.replace(/^\/admin\/?/, "").replace(/\/.*$/, "");
+  const seg = location.pathname.slice(pageBase.length).replace(/^\/admin\/?/, "").replace(/\/.*$/, "");
   return (TABS as readonly string[]).includes(seg) ? (seg as Tab) : "dashboard";
 }
 
-const pathFor = (t: Tab) => "/admin" + (t === "dashboard" ? "" : "/" + t);
+const pathFor = (t: Tab) => pageBase + "/admin" + (t === "dashboard" ? "" : "/" + t);
 
 async function go(t: Tab, push = true): Promise<void> {
   tab = t;
@@ -309,7 +310,7 @@ async function act(label: string, path: string, init: RequestInit): Promise<void
  *  address. Both pages read the one session the core persists (see session.ts),
  *  which is what makes coming back free. */
 function toLogin(): void {
-  location.replace("/?next=" + encodeURIComponent(location.pathname));
+  location.replace(pageBase + "/?next=" + encodeURIComponent(location.pathname));
 }
 
 // ---- charts ----
@@ -591,7 +592,7 @@ function paint(): void {
   // nosemgrep: javascript.browser.security.insecure-innerhtml, javascript.browser.security.insecure-document-method -- tab templates esc() every server value; tab names and labels are constants
   app.innerHTML = `<div class="adm">
     <nav>
-      <a class="wordmark serif" href="/admin">gliph</a>
+      <a class="wordmark serif" href="${esc(pageBase)}/admin">gliph</a>
       <div class="sub">admin console</div>
       ${TABS.map((t) => `<a href="${pathFor(t)}" data-tab="${t}" class="${t === tab ? "sel" : ""}">${t}</a>`).join("")}
       <div class="foot">

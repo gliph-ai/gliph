@@ -92,6 +92,11 @@ impl GliphClient {
         self.servers.borrow().active.clone()
     }
 
+    /// Open on this server if signed in to it (`Servers::prefer`).
+    pub fn prefer_server(&self, host: &str) -> bool {
+        self.servers.borrow_mut().prefer(host)
+    }
+
     /// One address, one spelling. Exposed so a host never has to re-implement
     /// the rule to build a URL before the registry has seen the address.
     pub fn normalise_server(&self, host: &str) -> String {
@@ -351,6 +356,10 @@ mod wasm {
         #[wasm_bindgen(js_name = restoreServers)]
         pub fn restore_servers(&self, json: &str) {
             self.0.restore_servers(json)
+        }
+        #[wasm_bindgen(js_name = preferServer)]
+        pub fn prefer_server(&self, host: &str) -> bool {
+            self.0.prefer_server(host)
         }
         #[wasm_bindgen(js_name = serversJson)]
         pub fn servers_json(&self) -> String {

@@ -527,3 +527,71 @@ func TestMovingATeamBetweenShards(t *testing.T) {
 		t.Fatalf("the suspension did not move with the team: %d", c)
 	}
 }
+
+// An org's teams share one host and differ by path: acme.gliph.chat/ops and
+// acme.gliph.chat/sales are two databases, and a token from one is nothing on
+// the other, exactly as with two hosts.
+func TestTeamsAtPathsOnOneHostAreSeparate(t *testing.T) {
+	sh := testShard(t)
+	web := t.TempDir()
+	os.MkdirAll(web+"/assets", 0o755)
+	os.WriteFile(web+"/index.html", []byte("<!doctype html>app"), 0o644)
+	os.WriteFile(web+"/assets/app.js", []byte("js"), 0o644)
+	sh.opts.WebDir = web
+	// "assets" is a team here only to show it cannot take the bundle's folder
+	// (the control plane refuses the name anyway).
+	for _, team := range []string{"ops", "sales", "assets"} {
+		if w := provision(t, sh, "shhh", "acme--"+team, "acme.gliph.chat/"+team); w.Code != 200 {
+			t.Fatalf("provision %s: %d %s", team, w.Code, w.Body)
+		}
+	}
+	ops := sh.tenantFor("ACME.gliph.chat:443/Ops")
+	if ops == nil || ops.Slug != "acme--ops" {
+		t.Fatalf("acme.gliph.chat/ops resolved to %v", ops)
+	}
+	if _, err := ops.St.Register("waseem", "w@example.com", "hunter2hunter2", sh.savedInvite("acme--ops")); err != nil {
+		t.Fatal(err)
+	}
+	tok, _, err := ops.St.Login("waseem", "hunter2hunter2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := func(path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", path, nil)
+		r.Host = "acme.gliph.chat"
+		r.Header.Set("Authorization", "Bearer "+tok)
+		w := httptest.NewRecorder()
+		sh.ServeHTTP(w, r)
+		return w
+	}
+	if w := ask("/ops/api/me"); w.Code != 200 {
+		t.Fatalf("the team's own path takes its token: %d %s", w.Code, w.Body)
+	}
+	if w := ask("/sales/api/me"); w.Code != 401 {
+		t.Fatalf("the other team at the same host must refuse it: got %d", w.Code)
+	}
+	if w := ask("/ops"); w.Code != 301 || w.Header().Get("Location") != "/ops/" {
+		t.Fatalf("the bare team path gets its slash: %d %q", w.Code, w.Header().Get("Location"))
+	}
+	if w := ask("/nope/api/me"); w.Code != 404 {
+		t.Fatalf("an unknown team at the org host is a 404: got %d", w.Code)
+	}
+	if w := ask("/"); w.Code != 302 || w.Header().Get("Location") != "/ops/" {
+		t.Fatalf("the org root sends you to a team: %d %q", w.Code, w.Header().Get("Location"))
+	}
+	// Every team's page loads the bundle from the org's root, and is told its
+	// own path by a cookie scoped to it. An API answer carries no cookie.
+	if w := ask("/assets/app.js"); w.Code != 200 || w.Body.String() != "js" {
+		t.Fatalf("the org root serves the bundle: %d %q", w.Code, w.Body)
+	}
+	if w := ask("/../../etc/passwd"); w.Code != 404 {
+		t.Fatalf("no climbing out of the bundle: %d", w.Code)
+	}
+	w := ask("/ops/")
+	if c := w.Result().Cookies(); w.Code != 200 || len(c) != 1 || c[0].Value != "/ops" || c[0].Path != "/ops" {
+		t.Fatalf("the team page and its base cookie: %d %v", w.Code, c)
+	}
+	if c := ask("/ops/api/me").Result().Cookies(); len(c) != 0 {
+		t.Fatalf("an API answer set a cookie: %v", c)
+	}
+}

@@ -66,3 +66,24 @@ func setShardStatus(sh *Shard, slug string, suspended bool, version int64) error
 	}
 	return nil
 }
+
+// demoteOnShard makes an org's former admin a member of one of its teams at
+// once: the shard drops the role and ends their sessions there.
+func demoteOnShard(sh *Shard, slug, email string) error {
+	body, _ := json.Marshal(map[string]string{"email": email})
+	req, err := http.NewRequest("POST", sh.BaseURL+"/shard/tenants/"+slug+"/demote", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+sh.Secret)
+	res, err := shardHTTP.Do(req)
+	if err != nil {
+		return fmt.Errorf("shard %s: %w", sh.Name, err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 200 {
+		return fmt.Errorf("shard %s refused the demotion (%d)", sh.Name, res.StatusCode)
+	}
+	return nil
+}

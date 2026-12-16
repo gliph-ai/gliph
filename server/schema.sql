@@ -311,3 +311,11 @@ CREATE TABLE IF NOT EXISTS sso_spent (
   jti TEXT PRIMARY KEY,
   exp INTEGER NOT NULL
 );
+
+-- When an org demoted an address on this team (shard.go demote), unix
+-- seconds. A managed sign-on minted at or before it promotes nothing, whether
+-- or not the address had an account here yet.
+CREATE TABLE IF NOT EXISTS sso_demotions (
+  email TEXT PRIMARY KEY,
+  at    INTEGER NOT NULL
+);

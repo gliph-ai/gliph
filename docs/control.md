@@ -141,6 +141,55 @@ it is pinned from both sides by the same literal: `control`'s
 `TestTheControlPlaneWireFormatIsStable` verifies it. Change one and the other
 fails.
 
+## Orgs and their teams
+
+An **org** is the admin unit above teams: `orgs` and `org_members` (owner,
+admin, member) in the control plane. It lives at `<org>.<domain>`, and each of
+its teams at `<org>.<domain>/<team>`, a team like any other with its own
+schema. Its slug, and so its schema, is `<org>--<team>`; no org or team name
+may contain `--`, so two pairs can never meet. An org and a team on its own
+host claim the same kind of name, so both take one advisory lock on it.
+
+The shard resolves a team at a path before a team that owns the whole host
+(`Shard.route`), and strips the path, so the team's routes still see
+`/api/...`. A team's address in `gliph_hosts` and the directory carries that
+path: `acme.gliph.chat/ops`. The org's own root serves only the web bundle,
+which every team's page loads from `/assets` and `/fonts`, and sends a visitor
+at `/` to its first team. A team's page gets a
+`gliph_base=/ops` cookie with `Path=/ops`, and `web/src/base.ts` adds it to the
+page's origin to find its server.
+
+In an org the org's current role decides: its owners and admins are in every
+one of its teams, add people to them and sign on to them as owners, everyone
+else as members, whoever made the team. The assertion says `managed` and
+carries its mint time, so the team server demotes as well as promotes.
+Demoting an admin commits the role and a `pending_demotions` row per team
+together; each team's `POST /shard/tenants/{slug}/demote` drops the role,
+ends the account's sessions and records the time, after which an older
+assertion promotes nothing there. `Reconcile` retries a team that could not
+be reached, unless the account is an admin again by then. Org and team names
+together stay within the shard's 40 characters.
+
+An org's teams share a host, and the edge sends a host to one shard, so a new
+team joins its org's shard and one team of an org cannot be moved alone
+(moving a whole org is not built). Names the app serves at an org's root
+(`assets`, `fonts`, `admin`, `api` and the rest of `reservedTeam`) are not
+team names, and the shard serves the bundle's folders before any team path.
+The demotion cutoff lives in the team's `sso_demotions`, keyed by email, so it
+also holds for someone who never signed in there. The assertion says `managed`, so the team server demotes as
+well as promotes, and demoting an admin calls `POST
+/shard/tenants/{slug}/demote` on every team of the org first, which drops the
+role and ends their sessions there. Org and team names together stay within
+the shard's 40 characters.
+
+```
+POST /api/orgs                      {slug, name}           creates it; you own it
+GET  /api/orgs                                             yours, with your role
+POST /api/orgs/{org}/members        {email, role}          owner/admin; admins add members only
+POST /api/orgs/{org}/teams          {team, name, nick}     owner/admin
+POST /api/servers/{slug}/members    {email, nick}          a team's owner, or its org's owner/admin
+```
+
 ## Naming, and the one rule that matters
 
 A customer's address names the **team**, never the shard: `acme.gliph.chat`, not

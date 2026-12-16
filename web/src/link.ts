@@ -11,10 +11,12 @@
  *  in a page anybody can skip is not a check.
  */
 
+import { pageServer } from "./base";
 import "./theme.css";
 import { deliverable } from "./redirect";
 import { esc } from "./escape.ts";
-import { session } from "./session.ts";
+import { pageSession } from "./session.ts";
+import { pageBase } from "./base";
 
 const LS = { theme: "gliph.theme" };
 
@@ -32,8 +34,8 @@ const params = {
   method: q.get("code_challenge_method") ?? "",
 };
 
-const { token, server: saved } = session();
-const server = saved || location.origin;
+const { token, server: saved } = pageSession();
+const server = saved || pageServer();
 
 const PLATFORM_LABEL: Record<string, string> = {
   desktop: "desktop app",
@@ -118,7 +120,7 @@ function render(): void {
 
 function wire(): void {
   app.querySelector('[data-act="signin"]')?.addEventListener("click", () => {
-    location.href = "/";
+    location.href = pageBase + "/"; // this team's sign-in, not the org root
   });
   app.querySelector('[data-act="deny"]')?.addEventListener("click", () => {
     // Tell the waiting app, rather than leaving it to time out wondering.

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -121,12 +122,30 @@ func NewShard(opts ShardOpts) *Shard {
 // hostKey is how a request finds its team. Ports and capitals are not part of
 // the identity: `Acme.Gliph.Chat:443` and `acme.gliph.chat` are one team, and
 // treating them as two is a tenant that intermittently 404s behind a proxy.
+//
+// An address may carry one path segment: `acme.gliph.sh/ops` is the team
+// "ops" in the org at acme.gliph.sh, with its own database like any other
+// team. The segment is part of the key, lowercased like the host.
 func hostKey(h string) string {
 	h = strings.ToLower(strings.TrimSpace(h))
+	h, path, _ := strings.Cut(h, "/")
 	if i := strings.LastIndex(h, ":"); i > strings.LastIndex(h, "]") {
 		h = h[:i]
 	}
-	return strings.TrimSuffix(h, ".")
+	h = strings.TrimSuffix(h, ".")
+	if path = strings.Trim(path, "/"); path != "" {
+		h += "/" + path
+	}
+	return h
+}
+
+// teamPrefix is the first path segment of a request, as "/ops", or "".
+func teamPrefix(p string) string {
+	seg, _, _ := strings.Cut(strings.TrimPrefix(p, "/"), "/")
+	if seg == "" {
+		return ""
+	}
+	return "/" + seg
 }
 
 // Open brings a tenant up: its database, its server, its routes. This is the
@@ -388,6 +407,21 @@ func (sh *Shard) tenantFor(host string) *Tenant {
 	return sh.byHost[hostKey(host)]
 }
 
+// route finds the team for a request: a team at a path on this host first
+// (`acme.gliph.sh/ops/...`), then a team that owns the whole host. prefix is
+// the path the team lives under, which the team's own routes never see.
+func (sh *Shard) route(r *http.Request) (t *Tenant, prefix string) {
+	if p := teamPrefix(r.URL.Path); p != "" {
+		sh.mu.RLock()
+		t = sh.byHost[hostKey(r.Host+p)]
+		sh.mu.RUnlock()
+		if t != nil && sh.solo == nil {
+			return t, p
+		}
+	}
+	return sh.tenantFor(r.Host), ""
+}
+
 func (sh *Shard) Close() {
 	for _, t := range sh.Tenants() {
 		t.St.Close()
@@ -431,10 +465,21 @@ func (sh *Shard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		sh.shardRoutes(w, r)
 		return
 	}
-	t := sh.tenantFor(r.Host)
-	if t == nil && sh.isMoving(r.Host) {
+	// The bundle's own folders at an org's root (/assets, /fonts) come
+	// first: every team's page loads from there, and a team by that name
+	// would otherwise take them over.
+	if sh.opts.WebDir != "" && sh.isBundlePath(r.URL.Path) && sh.isOrgHost(r.Host) {
+		sh.orgRoot(w, r)
+		return
+	}
+	t, prefix := sh.route(r)
+	if t == nil && (sh.isMoving(r.Host) || sh.isMoving(r.Host+teamPrefix(r.URL.Path))) {
 		w.Header().Set("Retry-After", "5")
 		fail(w, 503, "this team is moving; try again in a moment")
+		return
+	}
+	if t == nil && sh.opts.WebDir != "" && sh.isOrgHost(r.Host) {
+		sh.orgRoot(w, r)
 		return
 	}
 	if t == nil {
@@ -448,6 +493,25 @@ func (sh *Shard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 402, "this team is suspended")
 		return
 	}
+	if prefix != "" {
+		// The team's routes are the same single-team code as everywhere else:
+		// they see /api/..., never /ops/api/.... The bare /ops gets its slash,
+		// so the web app's relative paths resolve inside the team.
+		if r.URL.Path == prefix {
+			http.Redirect(w, r, prefix+"/", http.StatusMovedPermanently)
+			return
+		}
+		// The page has to know it lives under /ops to send its API calls
+		// there. A cookie scoped to the team's path tells it, and nothing
+		// outside the team sees it.
+		if r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, prefix+"/api/") && r.URL.Path != prefix+"/ws" {
+			http.SetCookie(w, &http.Cookie{Name: "gliph_base", Value: prefix, Path: prefix, SameSite: http.SameSiteLaxMode})
+		}
+		r2 := r.Clone(r.Context())
+		r2.URL.Path = strings.TrimPrefix(r.URL.Path, prefix)
+		r2.URL.RawPath = ""
+		r = r2
+	}
 	// Handled here rather than inside the tenant's routes because the signing
 	// key belongs to the shard, not to any one team — and because the audience
 	// check needs the slug the Host resolved to, which only this layer knows.
@@ -456,6 +520,62 @@ func (sh *Shard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t.h.ServeHTTP(w, r)
+}
+
+// isOrgHost: some team lives at a path on this host, so the host itself is an
+// org's address. ponytail: a scan of the map, fine at hundreds of teams.
+func (sh *Shard) isOrgHost(host string) bool { return len(sh.teamsAt(host)) > 0 }
+
+// isBundlePath: the request's first segment is a folder of the web bundle.
+func (sh *Shard) isBundlePath(p string) bool {
+	seg := strings.TrimPrefix(teamPrefix(p), "/")
+	if seg == "" || seg == "." || seg == ".." {
+		return false
+	}
+	st, err := os.Stat(filepath.Join(sh.opts.WebDir, seg))
+	return err == nil && st.IsDir()
+}
+
+// teamsAt lists the paths of the teams at this host, "/ops", sorted.
+func (sh *Shard) teamsAt(host string) []string {
+	k := hostKey(host) + "/"
+	sh.mu.RLock()
+	defer sh.mu.RUnlock()
+	var out []string
+	for h := range sh.byHost {
+		if strings.HasPrefix(h, k) {
+			out = append(out, "/"+strings.TrimPrefix(h, k))
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// orgRoot serves an org's own address: the web bundle's files, which every
+// team's page loads from the root (/assets, /fonts), and the app at "/".
+// Nothing here reads a team's data.
+func (sh *Shard) orgRoot(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		fail(w, 404, "no server at this address")
+		return
+	}
+	if r.URL.Path == "/" {
+		// ponytail: the org's first team, until the org has a sign-in page of
+		// its own; each team's page signs in and lists the others.
+		for _, team := range sh.teamsAt(r.Host) {
+			if !sh.isBundlePath(team) {
+				http.Redirect(w, r, team+"/", http.StatusFound)
+				return
+			}
+		}
+	}
+	// Anchored at root before it is joined, as in RoutesWith: no climbing out.
+	p := filepath.Join(sh.opts.WebDir, filepath.FromSlash(path.Clean("/"+r.URL.Path)))
+	if st, err := os.Stat(p); err == nil && !st.IsDir() {
+		http.FileServer(http.Dir(sh.opts.WebDir)).ServeHTTP(w, r)
+		return
+	}
+	fail(w, 404, "no server at this address")
 }
 
 // sso trades a control-plane assertion for an ordinary session on this team.
@@ -477,7 +597,7 @@ func (sh *Shard) sso(w http.ResponseWriter, r *http.Request, t *Tenant) {
 		fail(w, 403, err.Error())
 		return
 	}
-	tok, u, err := t.St.SSOSession(c.Email, c.Nick, c.Role == "owner")
+	tok, u, err := t.St.SSOSession(c.Email, c.Nick, c.Role == "owner", c.Managed, c.Iat)
 	if err != nil {
 		fail(w, 403, err.Error())
 		return
@@ -526,9 +646,56 @@ func (sh *Shard) shardRoutes(w http.ResponseWriter, r *http.Request) {
 		strings.HasSuffix(r.URL.Path, "/status"):
 		sh.setStatus(w, r, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/shard/tenants/"), "/status"))
 
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/shard/tenants/") &&
+		strings.HasSuffix(r.URL.Path, "/demote"):
+		sh.demote(w, r, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/shard/tenants/"), "/demote"))
+
 	default:
 		fail(w, 404, "no such shard route")
 	}
+}
+
+// demote: an org admin was made a member, so on this team of the org they are
+// a member now, at once: the role drops and every session and connection they
+// hold here ends. Their next sign-on comes back as a member. Only a sign-on
+// account is touched, never a password one.
+func (sh *Shard) demote(w http.ResponseWriter, r *http.Request, slug string) {
+	var d struct{ Email string }
+	json.NewDecoder(r.Body).Decode(&d)
+	var t *Tenant
+	for _, x := range sh.Tenants() {
+		if x.Slug == slug {
+			t = x
+		}
+	}
+	if t == nil {
+		fail(w, 404, "no such team")
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(d.Email))
+	// The cutoff first, whether or not the address has an account here: an
+	// older assertion must not create an admin either.
+	if _, err := t.St.db.Exec(`INSERT INTO sso_demotions(email,at) VALUES(?,?)
+		ON CONFLICT(email) DO UPDATE SET at=excluded.at`, email, time.Now().Unix()); err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	var uid string
+	err := t.St.db.QueryRow(`SELECT id FROM users WHERE email=? AND sso=1`, email).Scan(&uid)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeJSON(w, 200, map[string]bool{"ok": true}) // no account here yet: the cutoff is enough
+		return
+	}
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	if _, err := t.St.db.Exec(`UPDATE users SET role='member' WHERE id=? AND role='admin'`, uid); err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	t.Srv.kick(uid)
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 // provision creates a team on this shard and hands back the invite its first

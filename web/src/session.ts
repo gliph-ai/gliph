@@ -15,6 +15,8 @@
  *  core changes where it keeps a session, this file is the search result.
  */
 
+import { pageBase, pageServer } from "./base";
+
 const KEY = "gliph.session";
 
 export type Session = { token: string; server: string };
@@ -33,10 +35,38 @@ export function session(): Session {
   }
 }
 
+/** The session for the team this page belongs to. On a team's page of an
+ *  org (acme.gliph.sh/ops) that is the token the server registry holds for
+ *  that team, or none: never the session of another team at the same host,
+ *  which shares this storage. Elsewhere it is session(). */
+export function pageSession(): Session {
+  if (!pageBase) return session();
+  const host = pageServer();
+  try {
+    const list = (JSON.parse(localStorage.getItem("gliph.servers") ?? "{}") as { list?: { host?: string; token?: string }[] }).list ?? [];
+    const e = list.find((x) => x.host === host);
+    return { token: String(e?.token ?? ""), server: host };
+  } catch {
+    return { token: "", server: host };
+  }
+}
+
 /** Signing out. The core clears its own copy when it is the one doing the
  *  signing out; this is for the pages that have no core loaded. */
 export function clearSession(): void {
-  try { localStorage.removeItem(KEY); } catch { /* storage disabled: nothing to clear */ }
+  try {
+    localStorage.removeItem(KEY);
+    // On a team's page the token lives in the server registry too, and
+    // pageSession reads it from there: drop this team's entry, or a reload
+    // signs straight back in.
+    if (pageBase) {
+      const host = pageServer();
+      const reg = JSON.parse(localStorage.getItem("gliph.servers") ?? "{}") as { list?: { host?: string }[]; active?: string };
+      reg.list = (reg.list ?? []).filter((e) => e.host !== host);
+      if (reg.active === host) reg.active = "";
+      localStorage.setItem("gliph.servers", JSON.stringify(reg));
+    }
+  } catch { /* storage disabled or unreadable: nothing to clear */ }
 }
 
 /** gliph.sh shows its front page at / to a visitor with no session, and the

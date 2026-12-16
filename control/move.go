@@ -39,9 +39,11 @@ func shardOp(sh *Shard, slug, op string) error {
 	return nil
 }
 
-func (s *Store) ShardByName(name string) (*Shard, error) {
+func (s *Store) ShardByName(name string) (*Shard, error) { return shardByName(s.db, name) }
+
+func shardByName(q querier, name string) (*Shard, error) {
 	sh := &Shard{}
-	err := s.db.QueryRow(`SELECT name, base_url, secret FROM shards WHERE name=$1`, name).
+	err := q.QueryRow(`SELECT name, base_url, secret FROM shards WHERE name=$1`, name).
 		Scan(&sh.Name, &sh.BaseURL, &sh.Secret)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -56,6 +58,11 @@ func (s *Store) MoveServer(slug, shard string) error {
 
 // Move runs the whole operation. The shard the directory names is the source.
 func (a *API) Move(slug, to string) error {
+	// ponytail: an org's teams share a host, and the edge sends a host to one
+	// shard, so one of them cannot move alone. Moving a whole org is not built.
+	if a.St.TeamOrg(slug) != "" {
+		return fmt.Errorf("%s is a team of an org: its teams move together, which is not built yet", slug)
+	}
 	src, err := a.St.ShardFor(slug)
 	if err != nil {
 		return fmt.Errorf("no team %q: %w", slug, err)

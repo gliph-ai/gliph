@@ -310,3 +310,23 @@ it and never has to: no shard, no control plane, no single sign-on. See
   - Accept: `schema.sql` is adapted for PostgreSQL at open (64-bit integers, no PRAGMA); the room-notes wall orders by a time-sorted id, not `rowid`; the whole server suite passes on both databases (`GLIPH_TEST_PG`). gliph.sh runs on it since 2026-11-17. Booleans stay 0/1 integers on purpose (every scan site reads them that way), and the single writer connection stays per process: it is what keeps Append's seq and the first-account rule race-free. (2026-11-17)
 - [x] Moving a team between shards is a command  (`control -move <slug>:<shard>` and `POST /api/servers/{slug}/move`; `server/shard_test.go` and `control/control_test.go`. Gap: it repoints the registry and the directory, not the Pushleft route, which matters once shards run as separate roles; no shard runs on gliph.sh yet)
   - Accept: drain, move, repoint, resume — as one operation. With every team a schema of the managed PostgreSQL and a prefix of one bucket, a move between shards is a registry change, not a copy.
+
+## F20. Orgs: one sign-in, many teams
+
+An org is the admin unit above teams (decided 2026-12-16, modelled on inbox2's
+org and memberships). It lives at `<org>.gliph.sh`, and each of its teams at
+`<org>.gliph.sh/<team>`, each with its own database like any hosted team.
+One gliph account signs in to every team it is in. See `docs/control.md`.
+
+- [x] A team can live at a path on its org's host
+  - Accept: `acme.gliph.sh/ops` and `acme.gliph.sh/sales` are two teams with two schemas; a request to `/ops/api/...` reaches ops as `/api/...`; `/ops` redirects to `/ops/`; a token from one is a 401 on the other; an unknown team path is a 404; the org's root serves the web bundle and sends a visitor at `/` to its first team; a page of one team opens on that team's session, never another's at the same host (`Servers::prefer`, `pageSession`); a sign-on to an org team sets the role both ways (`managed`); a team's page gets a `gliph_base` cookie scoped to its path, and the web app sends its API calls there. (`server/shard_test.go` `TestTeamsAtPathsOnOneHostAreSeparate`, `web/src/base.ts`)
+- [x] An org's owners and admins make its teams and pick their members
+  - Accept: whoever creates an org owns it; an org and a team on its own host cannot take one address, even at once (one name lock); a team's database is `<org>--<team>`, and no name may contain `--`; owners and admins create teams and add people to any team, who then join the org as members; an admin adds members only, and changes no admin's or owner's role; nobody changes their own; the org's current role decides, so a demoted admin adds nobody and signs on as a member; a member sees and signs in to only the teams they are in. (`control/control_test.go` `TestAnOrgsAdminsMakeTeamsAndPickTheirMembers`; demoting an admin ends their sessions on every team of the org at once)
+- [ ] The apps sign in with a gliph account and show each team as a tab
+  - Accept: email and password on the org's sign-in screen; every team the account is in becomes a top-level tab, entered by single sign-on with no address typed; each tab has its own nick; a self-hosted server is still reached by address.
+- [ ] A team you are not viewing still alerts you
+  - Accept: every team tab keeps its own live connection; a message, mention or DM in another team raises its notification and a badge on its tab; opening the notification opens that team and channel.
+- [ ] A device is approved once for all of an org's teams
+  - Accept: a device approved in one team signs itself into the account's other teams without a second approval.
+- [ ] gliph.sh's team moves into an org
+  - Accept: the control plane runs on Pushleft; the web role runs `-shard`; today's data is the first team of the org, at its path, with nothing lost and sessions kept; a second team sits next to it.

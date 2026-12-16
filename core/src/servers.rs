@@ -101,6 +101,20 @@ impl Servers {
         self.repair();
     }
 
+    /// A page served by one team of an org opens on that team, whichever one
+    /// was on screen last: two teams at one host share the browser's storage,
+    /// and only the page's address says which of them this tab is. False when
+    /// this account is not signed in to it.
+    pub fn prefer(&mut self, host: &str) -> bool {
+        let h = normalise(host);
+        if self.list.iter().any(|e| e.host == h) {
+            self.active = h;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Invariants, enforced in one place because every mutator can break them:
     /// no blank hosts, no duplicates, and `active` names something real.
     fn repair(&mut self) {
@@ -246,5 +260,20 @@ impl Servers {
     /// Total waiting everywhere else — what the status bar reports.
     pub fn elsewhere(&self) -> i64 {
         self.list.iter().filter(|e| e.host != self.active).map(|e| e.unread).sum()
+    }
+}
+
+#[cfg(test)]
+mod prefer_tests {
+    use super::*;
+
+    #[test]
+    fn a_team_page_opens_on_its_own_team() {
+        let mut s = Servers::default();
+        s.restore(r#"{"list":[{"host":"https://acme.gliph.sh/ops","token":"a"},{"host":"https://acme.gliph.sh/sales","token":"b"}],"active":"https://acme.gliph.sh/ops"}"#);
+        assert!(s.prefer("https://ACME.gliph.sh/sales/"));
+        assert_eq!(s.active, "https://acme.gliph.sh/sales");
+        assert!(!s.prefer("https://acme.gliph.sh/design"), "not signed in there");
+        assert_eq!(s.active, "https://acme.gliph.sh/sales", "unchanged when absent");
     }
 }

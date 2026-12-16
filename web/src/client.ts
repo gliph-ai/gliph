@@ -15,6 +15,7 @@
 // Both peek at frames here before the core sees them, and the core ignores the
 // frame types it does not know.
 
+import { pageBase, pageServer } from "./base";
 import init, { GliphCore } from "./core/gliph_core.js";
 import type { ChannelView, Command, Ev, Frame, RoomPerson, User } from "./protocol";
 import type { Surface } from "./gum";
@@ -40,7 +41,7 @@ export const clientId = () => `${isTauri() ? "desktop" : "web"}/${clientVersion}
  *  server, which proxies /api and /ws through to the Go server. */
 const defaultServer = () =>
   pinnedServer ||
-  (location.protocol === "http:" || location.protocol === "https:" ? location.origin : "");
+  pageServer();
 
 /** Whether there is anywhere to go back TO — false only in a packaged build
  *  with no pinned server, where the address has to be typed. */
@@ -256,15 +257,23 @@ export class Client {
       } catch { /* unreadable: treat it as a fresh install */ }
     }
 
+    // A team's page of an org (acme.gliph.sh/ops) opens on that team: the
+    // org's teams share this storage, and only the address says which tab
+    // this is. Not signed in to it yet means its sign-in form, not another
+    // team's session under this team's address.
+    const elsewhere = pageBase !== "" && !c.core.preferServer(pageServer());
+
     // The registry is the source of truth for where we are and what token gets
     // us in; gliph.session is downstream of it, written by set_session.
     const active = c.core.activeServer();
-    const here = c.servers().list.find((e) => e.host === active);
+    const here = elsewhere ? undefined : c.servers().list.find((e) => e.host === active);
     // Same one-time adoption for the cache: before the switcher there was one
     // unsuffixed blob, holding the unsent queue as well as scrollback. It
     // belongs to the server gliph.session named and to no other, so it moves
     // under that server's key once and is gone.
-    const key = c.core.cacheKeyFor(active);
+    // A team page with no session yet reads that team's cache, not the one of
+    // the team that happened to be on screen last.
+    const key = c.core.cacheKeyFor(elsewhere ? pageServer() : active);
     const oldCache = localStorage.getItem("gliph.cache");
     if (oldCache !== null && localStorage.getItem(key) === null) {
       try {
@@ -274,7 +283,8 @@ export class Client {
     }
     localStorage.removeItem("gliph.cache");
     c.core.restore(
-      here ? JSON.stringify({ token: here.token, server: here.host }) : (legacy ?? ""),
+      here ? JSON.stringify({ token: here.token, server: here.host })
+        : elsewhere ? JSON.stringify({ token: "", server: pageServer() }) : (legacy ?? ""),
       localStorage.getItem(key) ?? "",
       await idb.get("gliph.device"),
     );

@@ -1,3 +1,4 @@
+import { pageBase } from "./base";
 import "./theme.css";
 import { Client, clientVersion } from "./client";
 import type { Command } from "./protocol";
@@ -914,7 +915,7 @@ function wireApp() {
   act("manage", () => {
     void openExternal(isTauri()
       ? client.server.replace(/\/+$/, "") + "/admin"
-      : new URL("/admin", location.href).href);
+      : new URL(pageBase + "/admin", location.href).href);
   });
   act("theme", () => setTheme(client.theme() === "creme" ? "midnight" : "creme"));
   act("logout", () => client.logout());

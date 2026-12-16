@@ -27,6 +27,12 @@ type API struct {
 
 	limitOnce sync.Once
 	lim       *limiter
+
+	// roles serialises org role changes with the delivery of demotions, so a
+	// demotion checked against the role cannot reach a shard after a
+	// promotion that overtook it. ponytail: one control process; an advisory
+	// lock on a held connection if it ever runs as several.
+	roles sync.Mutex
 }
 
 // tooMany counts a hit on every key and answers 429 when any is over its
@@ -44,6 +50,9 @@ func (a *API) tooMany(w http.ResponseWriter, rules ...rule) bool {
 
 // maxTeamsPerAccount is how many teams one account may start on shared shards.
 const maxTeamsPerAccount = 3
+
+// maxTeamsPerOrg is how many teams one org may have on shared shards.
+const maxTeamsPerOrg = 10
 
 type rule struct {
 	key string
@@ -75,6 +84,7 @@ func (a *API) Reconcile() {
 			log.Printf("status for %s still not on its shard: %v", slug, err)
 		}
 	}
+	a.pushDemotions()
 }
 
 // sendCode mails a fresh verification code to the account's address.
@@ -236,7 +246,7 @@ func (a *API) Routes() http.Handler {
 		}
 		var d struct{ Slug, Name, Nick string }
 		json.NewDecoder(r.Body).Decode(&d)
-		if !validSlug(d.Slug) {
+		if !validName(d.Slug) {
 			fail(w, 400, "the address must be 1-40 characters of a-z, 0-9 and -")
 			return
 		}
@@ -305,7 +315,8 @@ func (a *API) Routes() http.Handler {
 	// Adding somebody to a team, which is how a hosted team grows: the owner
 	// names an account, and that account sees the team in its own list from
 	// then on. Their user row on the shard is created the first time they
-	// actually sign in, not here.
+	// actually sign in, not here. In an org, its owners and admins add people
+	// to any of its teams, and the person joins the org as a member too.
 	mux.HandleFunc("POST /api/servers/{slug}/members", func(w http.ResponseWriter, r *http.Request) {
 		acc, err := a.account(r)
 		if err != nil {
@@ -313,8 +324,21 @@ func (a *API) Routes() http.Handler {
 			return
 		}
 		slug := r.PathValue("slug")
-		mine, err := a.St.Membership(acc.ID, slug)
-		if err != nil || mine.Role != "owner" {
+		// In an org, the org's CURRENT roles decide, not who once made the
+		// team: an admin who is demoted stops adding people that moment. The
+		// check and the writes hold the lock every role change takes.
+		a.roles.Lock()
+		defer a.roles.Unlock()
+		org := a.St.TeamOrg(slug)
+		var owner bool
+		if org != "" {
+			role, _ := a.St.OrgRole(acc.ID, org)
+			owner = role == OrgOwner || role == OrgAdmin
+		} else {
+			mine, err := a.St.Membership(acc.ID, slug)
+			owner = err == nil && mine.Role == "owner"
+		}
+		if !owner {
 			// Same answer for "not yours" and "not an owner": otherwise this
 			// reports which teams exist.
 			fail(w, 403, "only an owner can add people to this team")
@@ -329,11 +353,189 @@ func (a *API) Routes() http.Handler {
 			fail(w, 404, "no confirmed gliph account with that email")
 			return
 		}
+		if org != "" {
+			if err := a.St.JoinOrg(target.ID, org); err != nil {
+				fail(w, 500, err.Error())
+				return
+			}
+		}
 		if err := a.St.AddMember(target.ID, slug, d.Nick, "member"); err != nil {
 			fail(w, 500, err.Error())
 			return
 		}
 		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+
+	// ---- orgs ----
+
+	// An org is the admin unit above teams: <org>.<domain>, with each team at
+	// <org>.<domain>/<team> in its own database. Whoever creates it owns it.
+	mux.HandleFunc("POST /api/orgs", func(w http.ResponseWriter, r *http.Request) {
+		acc := a.verified(w, r)
+		if acc == nil {
+			return
+		}
+		var d struct{ Slug, Name string }
+		json.NewDecoder(r.Body).Decode(&d)
+		if !validName(d.Slug) {
+			fail(w, 400, "the address must be 1-40 characters of a-z, 0-9 and -")
+			return
+		}
+		if a.tooMany(w, rule{"org:" + acc.ID, 3, 24 * time.Hour}) {
+			return
+		}
+		name := d.Name
+		if name == "" {
+			name = d.Slug
+		}
+		o, err := a.St.CreateOrg(d.Slug, name, d.Slug+"."+a.Domain, acc.ID)
+		if errors.Is(err, ErrTaken) {
+			fail(w, 409, "that address is taken")
+			return
+		}
+		if err != nil {
+			fail(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"org": o, "host": "https://" + d.Slug + "." + a.Domain})
+	})
+
+	mux.HandleFunc("GET /api/orgs", func(w http.ResponseWriter, r *http.Request) {
+		acc, err := a.account(r)
+		if err != nil {
+			fail(w, 401, "unauthorized")
+			return
+		}
+		orgs, err := a.St.OrgsFor(acc.ID)
+		if err != nil {
+			fail(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"orgs": orgs})
+	})
+
+	// orgAdmin answers for the routes only an org's owners and admins use. The
+	// same 403 for "not in it" and "not an admin", so nobody learns which
+	// orgs exist.
+	orgAdmin := func(w http.ResponseWriter, r *http.Request) (*Account, string) {
+		acc := a.verified(w, r)
+		if acc == nil {
+			return nil, ""
+		}
+		role, err := a.St.OrgRole(acc.ID, r.PathValue("org"))
+		if err != nil || (role != OrgOwner && role != OrgAdmin) {
+			fail(w, 403, "only an owner or admin of this org can do that")
+			return nil, ""
+		}
+		return acc, role
+	}
+
+	// Adding somebody to the org, or changing their role. An admin adds
+	// members; only an owner makes admins and owners. Nobody changes their own.
+	mux.HandleFunc("POST /api/orgs/{org}/members", func(w http.ResponseWriter, r *http.Request) {
+		acc, _ := orgAdmin(w, r)
+		if acc == nil {
+			return
+		}
+		org := r.PathValue("org")
+		var d struct{ Email, Role string }
+		json.NewDecoder(r.Body).Decode(&d)
+		if d.Role == "" {
+			d.Role = OrgMember
+		}
+		if d.Role != OrgOwner && d.Role != OrgAdmin && d.Role != OrgMember {
+			fail(w, 400, "role is owner, admin or member")
+			return
+		}
+		target, err := a.St.AccountByEmail(d.Email)
+		if err != nil || !target.Verified {
+			fail(w, 404, "no confirmed gliph account with that email")
+			return
+		}
+		if target.ID == acc.ID {
+			fail(w, 403, "you cannot change your own role")
+			return
+		}
+		// Every rule is checked again under the lock that every role change
+		// takes, against roles as they are now: two owners demoting each
+		// other at once cannot both pass, and the org always keeps an owner.
+		a.roles.Lock()
+		code, msg := a.changeOrgRole(acc.ID, target, org, d.Role)
+		a.roles.Unlock()
+		if code != 200 {
+			fail(w, code, msg)
+			return
+		}
+		a.pushDemotions()
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+
+	// A team inside the org: its own database at <org>.<domain>/<team>. The
+	// admin who makes it is its owner, and so its admin on the team server.
+	mux.HandleFunc("POST /api/orgs/{org}/teams", func(w http.ResponseWriter, r *http.Request) {
+		// Held to the end, provisioning included: a demotion cannot land
+		// between the role check and the team it lets this request make.
+		// ponytail: role changes wait on a slow shard; fine at this scale.
+		a.roles.Lock()
+		defer a.roles.Unlock()
+		acc, _ := orgAdmin(w, r)
+		if acc == nil {
+			return
+		}
+		org := r.PathValue("org")
+		var d struct{ Team, Name, Nick string }
+		json.NewDecoder(r.Body).Decode(&d)
+		if !validName(d.Team) {
+			fail(w, 400, "the team's address must be 1-40 characters of a-z, 0-9 and -")
+			return
+		}
+		if reservedTeam[d.Team] {
+			fail(w, 400, "that name is used by the app itself; pick another")
+			return
+		}
+		// The team's own database is named after both, joined by "--", which
+		// no org or team name may contain: org "a" team "b-c" and org "a-b"
+		// team "c" can never meet.
+		slug, host := org+"--"+d.Team, org+"."+a.Domain+"/"+d.Team
+		if !validSlug(slug) {
+			// The shard takes 40 characters; refused here, before a row exists.
+			fail(w, 400, "the org and team names together are too long: keep them under 39 characters")
+			return
+		}
+		name := d.Name
+		if name == "" {
+			name = d.Team
+		}
+		const pool = "shared"
+		var sh *Shard
+		v, err := a.St.StartedBy(slug, "org:"+org)
+		if err == nil {
+			sh, err = a.St.ShardFor(v.Slug)
+		} else {
+			// ponytail: a flat ceiling per org until billing sets entitlements.
+			v, sh, err = a.St.PlaceAndCreate(pool, slug, name, host, "org:"+org, maxTeamsPerOrg)
+			if errors.Is(err, ErrTooManyTeams) {
+				fail(w, 403, fmt.Sprintf("an org can have %d teams", maxTeamsPerOrg))
+				return
+			}
+		}
+		if errors.Is(err, ErrTaken) {
+			fail(w, 409, "that team exists")
+			return
+		}
+		if err != nil {
+			fail(w, 503, err.Error())
+			return
+		}
+		if _, err := provision(sh, v.Slug, v.Name, v.Host); err != nil {
+			fail(w, 502, err.Error())
+			return
+		}
+		if err := a.St.AddMember(acc.ID, v.Slug, d.Nick, "owner"); err != nil {
+			fail(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"server": v})
 	})
 
 	// ---- the way in ----
@@ -362,7 +564,16 @@ func (a *API) Routes() http.Handler {
 			fail(w, 500, "this control plane has no signing key")
 			return
 		}
-		assertion, err := mintAssertion(a.Priv, v.Slug, acc.Email, v.Nick, v.Role, token(), time.Now())
+		role := v.Role
+		if v.Org != "" {
+			// An org's owners and admins run its teams; everyone else is a
+			// member, whoever made the team.
+			role = "member"
+			if r, _ := a.St.OrgRole(acc.ID, v.Org); r == OrgOwner || r == OrgAdmin {
+				role = "owner"
+			}
+		}
+		assertion, err := mintAssertion(a.Priv, v.Slug, acc.Email, v.Nick, role, token(), time.Now(), v.Org != "")
 		if err != nil {
 			fail(w, 500, err.Error())
 			return
@@ -478,6 +689,81 @@ func (a *API) Routes() http.Handler {
 // plane accepts and the shard refuses is a team that half exists.
 // validSlug is a DNS label: a-z, 0-9 and "-", 1-40 long, never starting or
 // ending with "-" (-.gliph.chat is not a hostname).
+// changeOrgRole is every rule for changing a role in an org, against the
+// roles as they are now. The caller holds a.roles. Made a member from an
+// admin, the target stops running the org's teams now, not at their next
+// sign-on: the role and a pending demotion per team commit together, so every
+// assertion minted from then on says member, and pushDemotions takes it to
+// each team. A promotion takes back a demotion still on its way.
+func (a *API) changeOrgRole(actorID string, target *Account, org, want string) (int, string) {
+	mine, _ := a.St.OrgRole(actorID, org)
+	if mine != OrgOwner && mine != OrgAdmin {
+		return 403, "only an owner or admin of this org can do that"
+	}
+	if want != OrgMember && mine != OrgOwner {
+		return 403, "only an owner can make admins and owners"
+	}
+	had, _ := a.St.OrgRole(target.ID, org)
+	// An admin may not touch an admin's or an owner's role: "add as member"
+	// on the owner would demote them.
+	if (had == OrgOwner || had == OrgAdmin) && mine != OrgOwner {
+		return 403, "only an owner can change an admin's or owner's role"
+	}
+	if had == OrgOwner && want != OrgOwner && a.St.OrgOwners(org) < 2 {
+		return 409, "an org keeps at least one owner"
+	}
+	var err error
+	switch {
+	case want == OrgMember && (had == OrgOwner || had == OrgAdmin):
+		err = a.St.DemoteInOrg(target.ID, target.Email, org)
+	case want == OrgMember:
+		err = a.St.JoinOrg(target.ID, org)
+	default:
+		err = a.St.PromoteInOrg(target.ID, target.Email, org, want)
+	}
+	if err != nil {
+		return 500, err.Error()
+	}
+	return 200, ""
+}
+
+// pushDemotions sends every demotion a team has not confirmed. One that the
+// account has since been promoted out of is dropped, not sent.
+func (a *API) pushDemotions() {
+	a.roles.Lock()
+	defer a.roles.Unlock()
+	pending, err := a.St.PendingDemotions()
+	if err != nil {
+		return
+	}
+	for _, d := range pending {
+		if role := a.St.OrgRoleByEmail(d.Email, d.Org); role == OrgOwner || role == OrgAdmin {
+			a.St.DemotionDone(d.Slug, d.Email)
+			continue
+		}
+		sh, err := a.St.ShardFor(d.Slug)
+		if err == nil {
+			err = demoteOnShard(sh, d.Slug, d.Email)
+		}
+		if err != nil {
+			log.Printf("demotion on %s still not on its shard: %v", d.Slug, err)
+			continue
+		}
+		a.St.DemotionDone(d.Slug, d.Email)
+	}
+}
+
+// reservedTeam: paths at an org's root that the app itself serves (the web
+// bundle's folders and the server's own routes). A team there would hide them.
+var reservedTeam = map[string]bool{
+	"assets": true, "fonts": true, "landing": true, "room0": true, "downloads": true,
+	"admin": true, "api": true, "ws": true, "shard": true, "healthz": true, "signin": true,
+}
+
+// validName is a slug a customer may pick for an org, a team or a team on its
+// own host: no "--", which joins an org to its team in the database name.
+func validName(s string) bool { return validSlug(s) && !strings.Contains(s, "--") }
+
 func validSlug(s string) bool {
 	if s == "" || len(s) > 40 || s[0] == '-' || s[len(s)-1] == '-' {
 		return false

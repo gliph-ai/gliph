@@ -256,3 +256,87 @@ func TestAnAssertionWorksOnce(t *testing.T) {
 		t.Fatalf("second: %d, want 403", w.Code)
 	}
 }
+
+// In an org the control plane decides the role both ways: an admin demoted in
+// the org signs in as a member. Without "managed", a local admin stays one.
+func TestAManagedSignOnDemotesAsWellAsPromotes(t *testing.T) {
+	sh, priv := ssoShard(t)
+	sign := func(role string, managed bool) string {
+		w := redeem(sh, "acme.gliph.chat", signAssertion(t, priv, ssoClaims{Jti: id("j"),
+			Aud: "acme", Email: "dana@example.com", Nick: "dana", Role: role, Managed: managed,
+			Exp: time.Now().Add(time.Minute).Unix(),
+		}))
+		var got struct {
+			User struct{ Role string } `json:"user"`
+		}
+		json.Unmarshal(w.Body.Bytes(), &got)
+		return got.User.Role
+	}
+	if r := sign("owner", true); r != "admin" {
+		t.Fatalf("org admin: %q", r)
+	}
+	if r := sign("member", false); r != "admin" {
+		t.Fatalf("an unmanaged sign-on demoted: %q", r)
+	}
+	if r := sign("member", true); r != "member" {
+		t.Fatalf("a demoted org admin: %q", r)
+	}
+}
+
+// Demoted in the org means demoted on its teams at once: the shard drops the
+// role and every session, so the token in hand stops working.
+func TestADemotionEndsTheAdminsSessions(t *testing.T) {
+	sh, priv := ssoShard(t)
+	w := redeem(sh, "acme.gliph.chat", signAssertion(t, priv, ssoClaims{Jti: id("j"),
+		Aud: "acme", Email: "dana@example.com", Nick: "dana", Role: "owner", Managed: true,
+		Exp: time.Now().Add(time.Minute).Unix(),
+	}))
+	var got struct{ Token string }
+	json.Unmarshal(w.Body.Bytes(), &got)
+	r := httptest.NewRequest("POST", "/shard/tenants/acme/demote", strings.NewReader(`{"email":"Dana@example.com"}`))
+	r.Header.Set("Authorization", "Bearer shhh")
+	d := httptest.NewRecorder()
+	sh.ServeHTTP(d, r)
+	if d.Code != 200 {
+		t.Fatalf("demote: %d %s", d.Code, d.Body)
+	}
+	acme := sh.tenantFor("acme.gliph.chat")
+	if _, err := acme.St.UserByToken(got.Token); err == nil {
+		t.Fatal("the admin's session outlived the demotion")
+	}
+	var role string
+	acme.St.db.QueryRow(`SELECT role FROM users WHERE email=?`, "dana@example.com").Scan(&role)
+	if role != "member" {
+		t.Fatalf("role after demotion: %q", role)
+	}
+}
+
+// An admin assertion minted before a demotion cannot undo it, even redeemed
+// after: the team remembers when it demoted the account.
+func TestAnAssertionFromBeforeADemotionPromotesNothing(t *testing.T) {
+	sh, priv := ssoShard(t)
+	sign := func(iat int64) string {
+		w := redeem(sh, "acme.gliph.chat", signAssertion(t, priv, ssoClaims{Jti: id("j"),
+			Aud: "acme", Email: "dana@example.com", Nick: "dana", Role: "owner", Managed: true, Iat: iat,
+			Exp: time.Now().Add(time.Minute).Unix(),
+		}))
+		var got struct {
+			User struct{ Role string } `json:"user"`
+		}
+		json.Unmarshal(w.Body.Bytes(), &got)
+		return got.User.Role
+	}
+	before := time.Now().Unix() - 30
+	if r := sign(before); r != "admin" {
+		t.Fatalf("first sign-on: %q", r)
+	}
+	r := httptest.NewRequest("POST", "/shard/tenants/acme/demote", strings.NewReader(`{"email":"dana@example.com"}`))
+	r.Header.Set("Authorization", "Bearer shhh")
+	sh.ServeHTTP(httptest.NewRecorder(), r)
+	if r := sign(before); r != "member" {
+		t.Fatalf("an assertion from before the demotion promoted: %q", r)
+	}
+	if r := sign(time.Now().Unix() + 1); r != "admin" {
+		t.Fatalf("one minted after a re-promotion: %q", r)
+	}
+}

@@ -31,12 +31,27 @@ type claims struct {
 	// Role is the team role here, "owner" or "member". The shard makes an
 	// owner an admin: whoever created the team runs it there too.
 	Role string `json:"role,omitempty"`
+	// Managed says the control plane decides the role both ways: a team in an
+	// org, whose admins are the org's. The shard then demotes as well as
+	// promotes. Without it a local admin made on the team stays one.
+	Managed bool `json:"managed,omitempty"`
+	// Iat is when it was minted, unix seconds. A team refuses to promote with
+	// one minted before the account was demoted there.
+	Iat int64 `json:"iat,omitempty"`
 }
 
-func mintAssertion(priv ed25519.PrivateKey, slug, email, nick, role, jti string, now time.Time) (string, error) {
+func mintAssertion(priv ed25519.PrivateKey, slug, email, nick, role, jti string, now time.Time, managed ...bool) (string, error) {
 	raw, err := json.Marshal(claims{
 		Aud: slug, Email: email, Nick: nick, Exp: now.Add(assertionTTL).Unix(), Jti: jti, Role: role,
+		Managed: len(managed) > 0 && managed[0],
 	})
+	if len(managed) > 0 && managed[0] {
+		// Only a managed one needs it; the pinned wire format stays as it was.
+		var c claims
+		json.Unmarshal(raw, &c)
+		c.Iat = now.Unix()
+		raw, err = json.Marshal(c)
+	}
 	if err != nil {
 		return "", err
 	}
