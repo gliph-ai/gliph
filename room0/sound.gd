@@ -16,6 +16,55 @@ static func play(at: Node3D, n: String, db := 0.0) -> void:
 	p.finished.connect(p.queue_free)
 	p.play()
 
+## A sound that goes on: "sea", "fire" or "wind". `size` is how far it carries.
+static func loop(at: Node3D, n: String, db: float, size: float) -> void:
+	var p := AudioStreamPlayer3D.new()
+	p.stream = _going_on(n)
+	p.volume_db = db
+	p.unit_size = size
+	p.autoplay = true
+	at.add_child(p)
+
+static func _going_on(n: String) -> AudioStreamWAV:
+	if _made.has(n): return _made[n]
+	var rate := 22050
+	var long := rate * 12
+	var lap := rate                     # the end runs over into the beginning, so the seam is not heard
+	var raw := PackedFloat32Array()
+	raw.resize(long + lap)
+	var low := 0.0
+	var mid := 0.0
+	var pop := 0.0
+	for i in long + lap:
+		var t := float(i) / rate
+		var r := randf_range(-1.0, 1.0)
+		low = lerpf(low, r, 0.02)
+		mid = lerpf(mid, r, 0.22)
+		match n:
+			"sea":                      # a wave every six seconds, and its hiss a little later
+				var wave := pow(0.5 + 0.5 * sin(TAU * t / 6.0), 2.0)
+				var hiss := pow(0.5 + 0.5 * sin(TAU * t / 6.0 - 1.1), 4.0)
+				raw[i] = low * (0.9 + 2.2 * wave) + mid * (0.05 + 0.4 * hiss)
+			"fire":
+				if randf() < 0.0005: pop = randf_range(0.2, 1.0)
+				pop *= 0.985
+				raw[i] = low * 1.1 + r * pop * 0.5
+			_: raw[i] = low * (0.9 + 0.6 * sin(TAU * t / 4.0)) + mid * 0.05
+	var data := PackedByteArray()
+	data.resize(long * 2)
+	for i in long:
+		var f := minf(1.0, float(i) / lap)
+		var v := raw[i] * sqrt(f) + (raw[long + i] * sqrt(1.0 - f) if i < lap else 0.0)
+		data.encode_s16(i * 2, int(clampf(v, -1.0, 1.0) * 30000.0))
+	var w := AudioStreamWAV.new()
+	w.format = AudioStreamWAV.FORMAT_16_BITS
+	w.mix_rate = rate
+	w.data = data
+	w.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	w.loop_end = long
+	_made[n] = w
+	return w
+
 static func _make(n: String) -> AudioStreamWAV:
 	if _made.has(n): return _made[n]
 	# length in seconds, body tone in Hz, how much noise, how dull the noise is

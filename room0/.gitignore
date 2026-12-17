@@ -8,3 +8,8 @@
 /mat/
 *.import
 *.uid
+/addons/
+/ground/
+/plants/
+/.ground/
+/.plants/

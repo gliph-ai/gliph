@@ -8,6 +8,12 @@ const H := 3.1
 const CAST := ["Male_Adult_08", "Female_Adult_05", "Male_Adult_04", "Female_Adult_06", "Male_Adult_13", "Business_Female_01", "Male_Adult_15", "Female_Adult_09"]
 const NAMES := ["You", "Ada", "Bram", "Cleo", "Dario", "Esi", "Farid", "Gwen"]
 
+const PLACES := {"office": "the office", "garden": "the garden", "beach": "the beach", "camp": "the campfire"}
+var here := ""                   # the place we are in
+var doors: Array[Node3D] = []
+var _came := ""                  # the place we came from
+var _going := false
+var world: Node3D               # everything that belongs to it
 var me: Person
 var people: Array[Person] = []
 var chairs: Array[Node3D] = []
@@ -30,19 +36,128 @@ var _said_until := 0
 var args := OS.get_cmdline_user_args()
 
 func _ready() -> void:
-	_light()
-	_shell()
-	_furnish()
-	_bake_paths()
 	if net == null and Net.wanted(): net = Net.new()
-	if net: return _go_online()
-	var n := 8
-	if "--bench" in args: n = int(args[args.find("--bench") + 1])
-	_people(n)
-	_player()
+	var place: String = args[args.find("--place") + 1] if "--place" in args else "office"
+	_enter(place if place in PLACES else "office")
+	if net: return
 	if "--shots" in args: _shots(args[args.find("--shots") + 1])
 	elif "--test" in args: _test()
 	elif "--bench" in args: _bench()
+
+func _enter(place: String) -> void:
+	build(place)
+	if net: return _go_online()
+	_people(int(args[args.find("--bench") + 1]) if "--bench" in args else 8 if here == "office" else 5 if "--shots" in args else 1)
+	_player()
+
+## Through a door: the place we are in comes down, the other one goes up, and we walk in at its door.
+func go(to: String) -> void:
+	if _going: return
+	_going = true
+	var veil := CanvasLayer.new()
+	veil.layer = 10
+	var dark := ColorRect.new()
+	dark.color = Color.BLACK
+	dark.set_anchors_preset(Control.PRESET_FULL_RECT)
+	veil.add_child(dark)
+	var l := Label.new()
+	l.text = "To " + PLACES[to]
+	l.add_theme_font_size_override("font_size", 24)
+	l.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	l.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	dark.add_child(l)
+	add_child(veil)
+	if me.held: me.drop()
+	for i in 3: await get_tree().process_frame   # the line above is on the screen before the work starts
+	set_process(false)
+	set_physics_process(false)
+	set_process_unhandled_input(false)
+	var old := net
+	if old:      # a new one starts clean; the server puts us out of the old place when its line closes
+		net = Net.new()
+		net.login = old.login
+		net.lag = old.lag
+		old.free()
+	for c in get_children(): if c != veil: c.free()
+	for list in [people, loose, chairs, doors]: list.clear()
+	walkers.clear()
+	me = null
+	_came = here
+	_enter(to)
+	if net:
+		var since := Time.get_ticks_msec()
+		while net.you == "":     # it keeps trying by itself; say so, and give the mouse back
+			if Time.get_ticks_msec() - since > 6000:
+				# there is no old place to go back to either: it is on the same server
+				l.text = "No answer from the server. Trying again.\nEsc  leave the game"
+				l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+				if Input.is_physical_key_pressed(KEY_ESCAPE): return get_tree().quit()
+			await get_tree().process_frame
+	if not net:
+		set_process(true)
+		set_physics_process(true)
+		set_process_unhandled_input(true)
+	for i in 2: await get_tree().process_frame
+	veil.queue_free()
+	_going = false
+
+func build(place: String) -> void:
+	here = place
+	if place == "office":
+		world = Node3D.new()
+		add_child(world)
+		_light()
+		_shell()
+		_furnish()
+		door("garden", Vector3(-W / 2, 0, 3.35), 90.0)
+		door("beach", Vector3(-1.15, 0, D / 2), 180.0)
+		_bake_paths()
+	else:
+		world = Outdoors.make(place, self)
+		add_child(world)
+		world.build()
+
+## A door in a wall, or on its own outside. You come out of it on its +z side.
+func door(to: String, at: Vector3, turn: float, alone := false) -> void:
+	var d := Node3D.new()
+	d.position = at
+	d.rotation_degrees.y = turn
+	d.set_meta("to", to)
+	world.add_child(d)
+	doors.append(d)
+	var oak := mat("oak_veneer_01", 1.2, Color(0.75, 0.62, 0.5))
+	var dark := flat(Color(0.06, 0.06, 0.065), 0.4, 0.6)
+	for b in [[Vector3(0.94, 2.1, 0.05), Vector3(0, 1.05, 0.025), oak], [Vector3(0.07, 2.17, 0.1), Vector3(-0.505, 1.085, 0.04), dark], [Vector3(0.07, 2.17, 0.1), Vector3(0.505, 1.085, 0.04), dark],
+			[Vector3(1.08, 0.07, 0.1), Vector3(0, 2.135, 0.04), dark], [Vector3(0.025, 0.3, 0.025), Vector3(0.38, 1.05, 0.1), dark], [Vector3(0.02, 0.02, 0.06), Vector3(0.38, 1.15, 0.07), dark], [Vector3(0.02, 0.02, 0.06), Vector3(0.38, 0.95, 0.07), dark]]:
+		var m := MeshInstance3D.new()
+		m.mesh = BoxMesh.new()
+		m.mesh.size = b[0]
+		m.position = b[1]
+		m.material_override = b[2]
+		d.add_child(m)
+	if alone: _solid(d, Vector3(1.08, 2.4, 0.12), Vector3(0, 1.0, 0.03))
+	var l := Label3D.new()
+	l.text = PLACES[to].trim_prefix("the ").capitalize()
+	l.font_size = 48
+	l.pixel_size = 0.0022
+	l.outline_size = 8
+	l.position = Vector3(0, 2.3, 0.06)
+	d.add_child(l)
+	if alone:
+		var back := l.duplicate()
+		back.position.z = 0.0
+		back.rotation.y = PI
+		d.add_child(back)
+
+## Where the k-th person comes in: at the door they came through, a step into the place.
+func _start(k: int) -> Transform3D:
+	if here == "office" and _came == "": return Transform3D(Basis(Vector3.UP, PI), Vector3(0.2 - 0.9 * (k % 5), 0, 2.6))
+	var d := doors[0]
+	for x in doors: if x.get_meta("to") == _came: d = x
+	var t := d.global_transform.translated_local(Vector3([0.0, 0.8][k % 2], 0, 1.2 + 0.7 * (k / 2 % 4)))
+	if world is Outdoors: t.origin.y = world.ground(t.origin.x, t.origin.z) + 0.05
+	return t
 
 ## Alone until someone else comes in. What you touch and where you go, they see.
 func _go_online() -> void:
@@ -63,7 +178,8 @@ func _go_online() -> void:
 	for i in chairs.size(): net.add("chair_%d" % i, chairs[i])
 	net.entered.connect(func():
 		ui.queue_free()
-		me = person(CAST[net._look], "", Vector3(0.2 - 0.9 * (net.crowd % 5), 0, 2.6), 180)
+		var at := _start(net.crowd)
+		me = person(CAST[net._look], "", at.origin, rad_to_deg(at.basis.get_euler().y))
 		me.took.connect(net.claim.bind(true))
 		me.let_go.connect(net.claim.bind(false))
 		me.sat.connect(net.claim.bind(true))
@@ -115,7 +231,7 @@ void sky() {
 	env.adjustment_contrast = 1.05
 	var we := WorldEnvironment.new()
 	we.environment = env
-	add_child(we)
+	world.add_child(we)
 	var sun := DirectionalLight3D.new()
 	sun.light_color = Color(1.0, 0.93, 0.82)
 	sun.light_energy = 3.0
@@ -124,7 +240,7 @@ void sky() {
 	sun.shadow_enabled = true
 	sun.directional_shadow_max_distance = 30.0
 	sun.rotation_degrees = Vector3(-38, 155, 0)    # in through the windows, across the desks
-	add_child(sun)
+	world.add_child(sun)
 	for i in 4:
 		var w := AreaLight3D.new()
 		w.area_size = Vector2(2.7, 2.1)
@@ -135,7 +251,7 @@ void sky() {
 		w.shadow_enabled = i in [1, 2]
 		w.position = Vector3(-W / 2 + W / 4 * (i + 0.5), 1.65, -D / 2 + 0.05)
 		w.rotation_degrees.y = 180
-		add_child(w)
+		world.add_child(w)
 	var probe := ReflectionProbe.new()
 	probe.size = Vector3(W, H, D)
 	probe.position = Vector3(0, H / 2, 0)
@@ -144,7 +260,7 @@ void sky() {
 	probe.interior = true
 	probe.box_projection = true
 	probe.ambient_mode = ReflectionProbe.AMBIENT_ENVIRONMENT
-	add_child(probe)
+	world.add_child(probe)
 
 func mat(n: String, size := 2.0, tint := Color.WHITE, rough := 1.0) -> StandardMaterial3D:
 	var key := "%s%s%s%s" % [n, size, tint, rough]
@@ -185,7 +301,7 @@ func box(size: Vector3, at: Vector3, m: Material, solid := true) -> MeshInstance
 	mi.position = at
 	mi.material_override = m
 	mi.gi_mode = GeometryInstance3D.GI_MODE_STATIC
-	add_child(mi)
+	world.add_child(mi)
 	if solid: _solid(mi, size, Vector3.ZERO)
 	return mi
 
@@ -219,7 +335,7 @@ func _shell() -> void:
 		var cx := -W / 2 + W / 4 * (i + 0.5)
 		for x in [-1.32, 0.0, 1.32]: box(Vector3(0.05, 2.2, 0.07), Vector3(cx + x, 1.65, z), frame, false)
 		for y in [0.58, 1.95, 2.72]: box(Vector3(2.7, 0.05, 0.07), Vector3(cx, y, z), frame, false)
-	_solid(self, Vector3(W, H, 0.1), Vector3(0, H / 2, z))    # the glass stops people and balls
+	_solid(world, Vector3(W, H, 0.1), Vector3(0, H / 2, z))    # the glass stops people and balls
 	for s in [[Vector3(W, 0.1, 0.02), Vector3(0, 0.05, D / 2 - 0.01)], [Vector3(0.02, 0.1, D), Vector3(-W / 2 + 0.01, 0.05, 0)], [Vector3(0.02, 0.1, D), Vector3(W / 2 - 0.01, 0.05, 0)]]:
 		box(s[0], s[1], flat(Color(0.9, 0.89, 0.86)), false)
 	# ceiling: three long lamps over the desks, one over the sofa
@@ -237,14 +353,14 @@ func _shell() -> void:
 		l.light_color = Color(1.0, 0.85, 0.68)
 		l.light_specular = 0.1
 		l.shadow_enabled = true
-		add_child(l)
+		world.add_child(l)
 
 func prop(n: String, at: Vector3, turn := 0.0, scl := 1.0, solid := true) -> Node3D:
 	var p: Node3D = load("res://props/%s/%s.gltf" % [n, n]).instantiate()
 	p.position = at
 	p.rotation_degrees.y = turn
 	p.scale = Vector3.ONE * scl
-	add_child(p)
+	world.add_child(p)
 	for m in p.find_children("*", "MeshInstance3D", true, false): m.gi_mode = GeometryInstance3D.GI_MODE_STATIC
 	if solid:
 		var b := bounds(p)
@@ -263,7 +379,7 @@ func _seat(at: Vector3, turn: float) -> Node3D:
 	var s := Node3D.new()
 	s.position = at
 	s.rotation_degrees.y = turn
-	add_child(s)
+	world.add_child(s)
 	s.set_meta("home", s.global_position)
 	chairs.append(s)
 	return s
@@ -306,7 +422,7 @@ func desk(at: Vector3) -> void:
 	box(Vector3(1.64, 0.04, 0.04), at + Vector3(0, 0.685, -0.36), steel, false)
 	var n := Node3D.new()
 	n.position = at
-	add_child(n)
+	world.add_child(n)
 	_solid(n, Vector3(1.8, 0.74, 0.85), Vector3(0, 0.37, 0))
 
 ## A screen, a keyboard and a mouse. Returns the keyboard, which is where hands go.
@@ -319,7 +435,7 @@ func computer(at: Vector3, i: int) -> Node3D:
 	var v := SubViewport.new()
 	v.size = Vector2i(1024, 576)
 	v.render_target_update_mode = SubViewport.UPDATE_ONCE
-	add_child(v)
+	world.add_child(v)
 	var bg := ColorRect.new()
 	bg.color = Color(0.07, 0.085, 0.11)
 	bg.size = v.size
@@ -346,7 +462,7 @@ func computer(at: Vector3, i: int) -> Node3D:
 	q.mesh.size = Vector2(0.685, 0.385)
 	q.material_override = m
 	q.position = at + Vector3(0, 0.372, -0.208)
-	add_child(q)
+	world.add_child(q)
 	var keys := box(Vector3(0.42, 0.012, 0.125), at + Vector3(0, 0.008, 0.27), alu, false)
 	var caps := MultiMeshInstance3D.new()
 	caps.multimesh = MultiMesh.new()
@@ -364,12 +480,12 @@ func computer(at: Vector3, i: int) -> Node3D:
 	mouse.scale = Vector3(0.95, 0.5, 1.6)
 	mouse.material_override = flat(Color(0.93, 0.93, 0.94), 0.4)
 	mouse.position = at + Vector3(0.32, 0.006, 0.27)
-	add_child(mouse)
+	world.add_child(mouse)
 	return keys
 
 func bounds_top(n: String) -> float:
 	var p: Node3D = load("res://props/%s/%s.gltf" % [n, n]).instantiate()
-	add_child(p)
+	world.add_child(p)
 	var y := bounds(p).end.y
 	p.free()
 	return y
@@ -377,7 +493,7 @@ func bounds_top(n: String) -> float:
 ## Something you can pick up and throw, standing at `at`.
 func thing(n: String, only: String, at: Vector3, grip: float, mass: float) -> RigidBody3D:
 	var src: Node3D = load("res://props/%s/%s.gltf" % [n, n]).instantiate()
-	add_child(src)
+	world.add_child(src)
 	var b := RigidBody3D.new()
 	b.mass = mass
 	b.collision_layer = 4
@@ -418,7 +534,7 @@ func thing(n: String, only: String, at: Vector3, grip: float, mass: float) -> Ri
 		# what our ball knocks over is ours too; it was frozen until now, so it gets its push here
 		if net and o is RigidBody3D and net.mine(b) and v.length() > 0.5: net.touch(o, (o.global_position - b.global_position).normalized() * v.length() * b.mass / (b.mass + o.mass)))
 	b.position = at
-	add_child(b)
+	world.add_child(b)
 	loose.append(b)
 	return b
 
@@ -426,7 +542,7 @@ func _board() -> void:
 	var v := SubViewport.new()
 	v.size = Vector2i(1500, 750)
 	v.render_target_update_mode = SubViewport.UPDATE_ONCE
-	add_child(v)
+	world.add_child(v)
 	var bg := ColorRect.new()
 	bg.color = Color(0.97, 0.97, 0.95)
 	bg.size = v.size
@@ -466,7 +582,7 @@ func _board() -> void:
 	q.material_override = m
 	q.position = Vector3(W / 2 - 0.045, 1.6, -0.9)
 	q.rotation_degrees.y = -90
-	add_child(q)
+	world.add_child(q)
 	box(Vector3(0.04, 1.48, 2.88), Vector3(W / 2 - 0.022, 1.6, -0.9), flat(Color(0.7, 0.71, 0.72), 0.3, 0.8), false)
 
 func _bake_paths() -> void:
@@ -481,7 +597,7 @@ func _bake_paths() -> void:
 	nm.cell_height = 0.1
 	nm.agent_max_climb = 0.1
 	nav.navigation_mesh = nm
-	add_child(nav)
+	world.add_child(nav)
 	NavigationServer3D.map_set_cell_size(get_world_3d().navigation_map, 0.1)
 	NavigationServer3D.map_set_cell_height(get_world_3d().navigation_map, 0.1)
 	nav.bake_navigation_mesh(false)
@@ -499,7 +615,16 @@ func person(who: String, label: String, at: Vector3, turn := 0.0) -> Person:
 	return p
 
 func _people(n: int) -> void:
-	me = person(CAST[0], "", Vector3(0.2, 0, 2.6), 180)
+	var at := _start(0)
+	me = person(CAST[0], "", at.origin, rad_to_deg(at.basis.get_euler().y))
+	if world is Outdoors:      # in the seats, two by two, and then standing around
+		var order := [0, 1, 4, 5, 2, 3, 6, 7]
+		for i in range(1, n):
+			var seat: int = order[i - 1] if i <= 8 and chairs.size() > 4 else i - 1
+			var a := i * 2.4
+			var p := person(CAST[i % CAST.size()], NAMES[i % 8], world.at(sin(a) * 5.0, 3.0 + cos(a) * 3.0, 0.05), rad_to_deg(a))
+			if seat < chairs.size(): p.sit_now(chairs[seat])
+		return
 	# The others are stand-ins, to judge a busy room by. Colleagues and agents take their place.
 	var spots := [["desk", 0], ["desk", 2], ["talk", Vector3(-3.4, 0, 1.9), 60.0], ["talk", Vector3(-2.35, 0, 2.5), 240.0], ["sofa", 4], ["walk", Vector3(-1.5, 0, 0.2)], ["sofa", 5]]
 	for i in range(1, n):
@@ -538,9 +663,11 @@ func _player() -> void:
 	ca.auto_exposure_min_sensitivity = 60.0
 	ca.auto_exposure_max_sensitivity = 400.0
 	ca.auto_exposure_scale = 0.42
-	cam.attributes = ca
+	if here == "office": cam.attributes = ca
 	arm.add_child(cam)
 	cam.make_current()
+	yaw = me.global_rotation.y - PI
+	pitch = -0.1
 	var ui := CanvasLayer.new()
 	add_child(ui)
 	hint = Label.new()
@@ -607,14 +734,17 @@ func target() -> Node3D:
 	var free: Array[Node3D] = []
 	for n in loose: if not n.has_meta("holder"): free.append(n)
 	for n in chairs: if not n.has_meta("user"): free.append(n)
+	free.append_array(doors)
 	return nearest(free, 1.7)
 
 func use() -> void:
 	if me.state == "seated": me.stand()
+	elif me.held and nearest(doors, 1.7): go(nearest(doors, 1.7).get_meta("to"))
 	elif me.held: me.drop()
 	else:
 		var t := target()
 		if t is RigidBody3D: me.grab(t)
+		elif t in doors: go(t.get_meta("to"))
 		elif t: me.sit(t)
 
 func _physics_process(delta: float) -> void:
@@ -630,7 +760,9 @@ func _physics_process(delta: float) -> void:
 		ball.angular_velocity *= 1.0 - 1.5 * delta
 		if ball.linear_velocity.length() < 0.08: ball.sleeping = true
 	for b in loose:   # anything that still gets out of the room comes back
-		if b.global_position.y < -2.0 and (net == null or net.mine(b)):
+		if not b.has_meta("holder") and (b.global_position.y < -8.0 or world is Outdoors and world.lost(b.global_position)):
+			if net and b.get_meta("owner") == "": net.touch(b)     # left there by someone who is gone
+			if net and not net.mine(b): continue
 			b.linear_velocity = Vector3.ZERO
 			b.global_position = b.get_meta("home")
 	for p: Person in walkers:
@@ -667,7 +799,9 @@ func _process(delta: float) -> void:
 	elif Time.get_ticks_msec() < _said_until: hint.text = _said
 	elif me.state == "seated" and me.seat.has_meta("desk"): hint.text = "Type on your keyboard    Esc  stand up"
 	elif me.state == "seated": hint.text = "E  stand up"
+	elif me.held and nearest(doors, 1.7): hint.text = "Click  throw    E  go to " + PLACES[nearest(doors, 1.7).get_meta("to")]
 	elif me.held: hint.text = "Click  throw    E  put down"
+	elif me.state == "stand" and target() in doors: hint.text = "E  go to " + PLACES[target().get_meta("to")]
 	elif me.state == "stand" and target(): hint.text = "E  pick up" if target() is RigidBody3D else "E  sit down"
 	elif Input.mouse_mode != Input.MOUSE_MODE_CAPTURED: hint.text = "Click to play    WASD  walk    Shift  run    1 2 3  wave, cheer, dance"
 	else: hint.text = ""
@@ -687,6 +821,10 @@ func key(code: Key, down: bool) -> void:
 func _shots(dir: String) -> void:
 	scripted = true
 	hint.visible = false
+	dot.visible = false
+	if here != "office":
+		await _shots_outside(dir)
+		return
 	var c := Camera3D.new()
 	c.attributes = cam.attributes
 	add_child(c)
@@ -742,9 +880,72 @@ func _shots(dir: String) -> void:
 	await snap.call("9_play")
 	get_tree().quit()
 
+const VIEWS := {
+	"garden": [[Vector3(-2.5, 1.9, 14.5), Vector3(0.5, 1.2, -6), 66.0], [Vector3(-3.0, 1.6, 3.5), Vector3(-12, 2.2, -6), 62.0], [Vector3(16.5, 1.7, 3.0), Vector3(7, 0.9, -12), 60.0], [Vector3(-8.2, 1.0, 2.4), Vector3(-8.2, 0.6, -2), 45.0]],
+	"beach": [[Vector3(7.0, 2.6, 10.5), Vector3(-3.0, 0.8, -8), 66.0], [Vector3(-9.0, 2.3, 2.5), Vector3(-9.0, 1.2, -20), 62.0], [Vector3(3.5, 1.1, -4.4), Vector3(18, 0.6, -10), 60.0], [Vector3(-5.5, 2.2, -5.0), Vector3(2.0, 1.2, 12), 62.0]],
+	"camp": [[Vector3(-3.5, 1.9, 7.5), Vector3(0.8, 1.0, -1.5), 62.0], [Vector3(1.8, 1.25, 3.4), Vector3(-0.6, 0.7, -1), 50.0], [Vector3(2.6, 1.6, 13.5), Vector3(-0.2, 1.4, 2), 60.0], [Vector3(-1.5, 1.5, 3.8), Vector3(5.5, 5.0, -10), 70.0]]}
+
+func _shots_outside(dir: String) -> void:
+	me.global_position = world.at(0.6, 4.2 if here != "camp" else 3.6, 0.1)
+	me.rotation.y = PI * 0.9
+	me.reset_physics_interpolation()
+	var c := Camera3D.new()
+	add_child(c)
+	c.make_current()
+	var i := 0
+	for v in VIEWS[here]:
+		i += 1
+		c.fov = v[2]
+		c.look_at_from_position(v[0] + Vector3.UP * world.ground(v[0].x, v[0].z), v[1] + Vector3.UP * world.ground(v[1].x, v[1].z))
+		await wait(2.5 if i == 1 else 1.0)
+		await RenderingServer.frame_post_draw
+		get_viewport().get_texture().get_image().save_jpg("%s/%s_%d.jpg" % [dir, here, i], 0.92)
+	get_tree().quit()
+
 func _check(ok: bool, what: String) -> void:
 	print("ok    " if ok else "FAIL  ", what)
 	if not ok: set_meta("failed", true)
+
+## Through the door to `to` with the E key, a walk over the ground there, and every seat once.
+func _test_door(to: String) -> void:
+	scripted = true
+	if me.state == "to_chair": me.leave_seat()
+	for d in doors: if d.get_meta("to") == to:
+		me.global_position = d.global_transform.translated_local(Vector3(0, 0.05, 0.8)).origin
+		yaw = d.global_rotation.y
+	me.state = "stand"
+	await wait(0.3)
+	var t := Time.get_ticks_msec()
+	key(KEY_E, true)
+	key(KEY_E, false)
+	while here != to or _going:
+		await get_tree().process_frame
+		if Time.get_ticks_msec() - t > 60000: break
+	_check(here == to, "a door leads to %s, in %.1f s" % [PLACES[to], (Time.get_ticks_msec() - t) / 1000.0])
+	if not world is Outdoors: return
+	await wait(1.0)
+	var a := me.global_position
+	_check(absf(a.y - world.ground(a.x, a.z)) < 0.15, "we stand on the ground (%.2f m off)" % (a.y - world.ground(a.x, a.z)))
+	me.wish = me.global_basis.z
+	await wait(2.0)
+	me.wish = Vector3.ZERO
+	_check(a.distance_to(me.global_position) > 2.0 and absf(me.global_position.y - world.ground(me.global_position.x, me.global_position.z)) < 0.2, "and walk over it (%.1f m)" % a.distance_to(me.global_position))
+	var bad := []
+	for c in chairs:
+		var front := c.global_transform.translated_local(Vector3(0, 0, 0.8)).origin
+		me.global_position = world.at(front.x, front.z, 0.05)
+		me.sit(c)
+		for i in 100:
+			await wait(0.1)
+			if me.state == "seated": break
+		if me.state != "seated" or me.global_position.distance_to(c.global_position) > 0.06: bad.append("%s sits at %s" % [chairs.find(c), me.global_position])
+		me.stand()
+		for i in 100:
+			await wait(0.1)
+			if me.state == "stand": break
+		await wait(0.4)
+		if me.state != "stand" or absf(me.global_position.y - world.ground(me.global_position.x, me.global_position.z)) > 0.25: bad.append("%s stands at %s" % [chairs.find(c), me.global_position])
+	_check(bad.is_empty(), "all %d seats are for sitting in %s" % [chairs.size(), bad])
 
 func _test() -> void:
 	scripted = true
@@ -815,6 +1016,27 @@ func _test() -> void:
 		await wait(0.25)
 		far = maxf(far, from.distance_to(w.global_position))
 	_check(far > 1.0, "the walker finds a way round (%.1f m)" % far)
+	for to in ["garden", "camp", "garden", "office", "beach"]: await _test_door(to)
+	# a ball in the sea comes back; one kicked far away lies in its place again
+	ball.global_position = Vector3(3, 2, -14)
+	ball.linear_velocity = Vector3.ZERO
+	await wait(2.0)
+	_check(absf(ball.global_position.y) < 0.35, "the ball floats (%.2f m)" % ball.global_position.y)
+	await wait(12.0)
+	_check(ball.global_position.z > -12.0, "and drifts back to the beach (z %.1f)" % ball.global_position.z)
+	me.global_position = world.at(4, -5, 0.1)
+	me.wish = Vector3(0, 0, -1)
+	await wait(6.0)
+	me.wish = Vector3.ZERO
+	_check(me.global_position.z > -9.6, "nobody walks into the deep (z %.1f)" % me.global_position.z)
+	me.global_position = Vector3(-9, 1.0, 0.0)
+	me.wish = Vector3(0, 0, -1)
+	await wait(5.0)
+	me.wish = Vector3.ZERO
+	_check(me.global_position.z < -6.0 and me.global_position.y > 0.6, "the jetty carries you out over the water (y %.2f, z %.1f)" % [me.global_position.y, me.global_position.z])
+	ball.global_position = Vector3(60, 3, 0)
+	await wait(1.0)
+	_check(ball.global_position.distance_to(ball.get_meta("home")) < 1.0, "a lost ball is put back")
 	get_tree().quit(1 if has_meta("failed") else 0)
 
 func _bench() -> void:
@@ -824,7 +1046,8 @@ func _bench() -> void:
 	var c := Camera3D.new()
 	c.attributes = cam.attributes
 	add_child(c)
-	c.look_at_from_position(Vector3(-5.4, 2.1, 4.0), Vector3(1.2, 0.8, -1.6))
+	if here == "office": c.look_at_from_position(Vector3(-5.4, 2.1, 4.0), Vector3(1.2, 0.8, -1.6))
+	else: c.look_at_from_position(VIEWS[here][0][0] + Vector3.UP * world.ground(VIEWS[here][0][0].x, VIEWS[here][0][0].z), VIEWS[here][0][1])
 	c.fov = 72
 	c.make_current()
 	await wait(5.0)

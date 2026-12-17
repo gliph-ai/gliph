@@ -301,7 +301,7 @@ func TestGameTakesNothingOnTrust(t *testing.T) {
 	gameDo(t, s, dc, "game.claim", cid, map[string]any{"id": "ball", "body": body(0, false)})
 	claim := gameFrames(t, rc, "game.event")[0]
 	gameDo(t, s, dc, "game.send", cid, map[string]any{"things": []any{sent(claim, body(500, true))}})
-	if _, _, x := gameThingOf(gameFrames(t, rc, "game.event")[0]); x != gameHalf[0] {
+	if _, _, x := gameThingOf(gameFrames(t, rc, "game.event")[0]); x != gameMaps["office"].half[0] {
 		t.Fatalf("the ball was put %v m away", x)
 	}
 	many := make([]any, 5000)
@@ -311,5 +311,49 @@ func TestGameTakesNothingOnTrust(t *testing.T) {
 	gameDo(t, s, dc, "game.send", cid, map[string]any{"things": many})
 	if f := drain(rc); len(f) != 0 {
 		t.Fatalf("one huge frame became %d", len(f))
+	}
+}
+
+// Two places in one channel are two rooms: whoever goes through a door is gone
+// from the first, and the garden's ball is not the office's.
+func TestGamePlacesAreApart(t *testing.T) {
+	s, cid, dc, rc, ds, _ := gamePair(t)
+	gameDo(t, s, dc, "game.claim", cid, map[string]any{"id": "ball", "body": body(1, true), "hold": true})
+	gameFrames(t, rc, "game.event")
+	gameDo(t, s, dc, "game.join", cid, map[string]any{"place": "garden"})
+	left := false
+	for _, e := range gameFrames(t, rc, "game.event") {
+		left = left || e["type"] == "leave" && e["session"] == ds
+	}
+	if !left {
+		t.Fatal("the office was not told that someone went out")
+	}
+	if b := s.gamePlaces[gameKey(cid, "office")].things["ball"]; b.Holder != "" {
+		t.Fatalf("the ball went through the door with %q", b.Holder)
+	}
+	if n := len(s.gamePlaces[gameKey(cid, "garden")].things); n != 0 {
+		t.Fatalf("%d things in a garden nobody touched", n)
+	}
+	gameDo(t, s, dc, "game.claim", cid, map[string]any{"id": "ball", "body": body(25, true)})
+	gameDo(t, s, dc, "game.claim", cid, map[string]any{"id": "vase_1", "body": body(0, true)})
+	g := s.gamePlaces[gameKey(cid, "garden")].things
+	if len(g) != 1 || g["ball"].S.P[0] != 25 {
+		t.Fatalf("garden = %v", g)
+	}
+	if e := gameFrames(t, rc, "game.event"); len(e) != 0 {
+		t.Fatalf("the office hears the garden: %v", e)
+	}
+	same := []any{}
+	for i := range 20 {
+		same = append(same, map[string]any{"id": "ball", "claim": g["ball"].Claim, "s": body(float64(i), true)})
+	}
+	rev := s.gamePlaces[gameKey(cid, "garden")].rev
+	gameDo(t, s, dc, "game.send", cid, map[string]any{"things": same})
+	if n := s.gamePlaces[gameKey(cid, "garden")].rev - rev; n != 1 {
+		t.Fatalf("one ball named twenty times made %d events", n)
+	}
+	gameDo(t, s, dc, "game.join", cid, map[string]any{"place": "moon"})
+	if s.gamePlaces[gameKey(cid, "garden")] == nil {
+		t.Fatal("asking for a place that does not exist put them out")
 	}
 }

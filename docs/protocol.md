@@ -440,7 +440,7 @@ order.
 
 | type | payload | notes |
 |---|---|---|
-| `game.join` | `{"channel","place","s":pose}` | `place` is `office`, the only one built so far; answered with `game.state`. A socket is in one place at a time, joining another leaves the first |
+| `game.join` | `{"channel","place","s":pose}` | `place` is `office`, `garden`, `beach` or `camp`, each with its own people and things; answered with `game.state`. A socket is in one place at a time, joining another leaves the first |
 | `game.send` | `{"channel","s":pose,"things":[{"id","claim","s":body}]}` | about 15 a second while something changes, and one every 2 s regardless. `things` are the ones the sender owns, carried ones too. An update with another `claim` than the record's is ignored |
 | `game.claim` | `{"channel","id","hold","ref","body":body}` | this thing is mine now. `hold` true: picked up, or sat on. False: let go, kicked or bumped |
 | `game.sync` | `{"channel","ref"}` | answered with `game.state`, carrying the same `ref`: the sender's last claim by then |
@@ -449,8 +449,8 @@ order.
 `pose` is `{"p":[x,y,z],"h":heading,"look":int,"typing":bool,"throw":bool,"do":gesture,"n":int}`;
 `look` is -1 until the client has chosen who to be, and `n` counts gestures.
 `body` is `{"p","q":[x,y,z,w],"v","w","rest":bool}`. Both are rebuilt and clamped
-like `room.*`. A thing's `id` is one of the place's own (`gameThings`), and a
-frame is at most 16 KB. A thing's position is kept inside the place's walls.
+like `room.*`. A thing's `id` is one of the place's own (`gameMaps`), and a
+frame is at most 16 KB. A thing's position is kept inside the place.
 
 ### Server -> client
 

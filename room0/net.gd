@@ -131,7 +131,7 @@ func _hear(t: String, d) -> void:
 
 func _join() -> void:
 	_since = now()
-	_say("game.join", {"place": "office", "s": pose()} if room.me else {"place": "office"})
+	_say("game.join", {"place": room.here, "s": pose()} if room.me else {"place": room.here})
 
 func _ask() -> void:
 	_asked = now()

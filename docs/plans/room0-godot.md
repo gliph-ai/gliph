@@ -247,17 +247,40 @@ chair or ball two people reach for at once goes to one of them.
   no number of their own, because one socket delivers in order. There is no round
   number either: a frame counts only for a session in the room, and every
   session is new after a restart.
-- **The server knows each place's objects by name** (`gameThings`), so a new
+- **The server knows each place's objects by name** (`gameMaps`), so a new
   object in the room goes there first.
 - **Checked** by `bin/room0 --test-two`: whole rooms on a real server, 100 ms
   delay. Two people who grab or kick at once agree after about 0.13 s. It also
   loses three in ten messages, kills a game with the ball in the air, brings in
   a third person late and restarts the server; everyone agrees again each time.
-- **Not yet:** several places, who is where for the whole channel, the channel's
+- **Not yet:** who is where for the whole channel, the channel's
   live strip, and people in the browser room. A person types in peace only when
   seated colleagues cannot be hit, which is still to do.
 - **Sign-in is a stopgap:** the game takes a token from its environment
   (`ROOM0_URL`, `ROOM0_TOKEN`, `ROOM0_CHANNEL`). The app takes that over.
+
+### 2026-12-17: garden, beach and campfire
+
+Three places outside, each behind a door: office to garden and beach, garden to
+campfire (`room0/outdoors.gd`). `bin/room0 --place garden` goes straight to one,
+and with `--shots DIR` takes pictures of it.
+
+- **Ground is Terrain3D**, 256 by 256 metres, made by a function of x and z when
+  the place opens. Nothing is stored, and it is the same for everyone.
+- **Far away is a photo** (Poly Haven sky); the sun is put where it is in the photo.
+- **Trees are scans made lighter.** A scanned tree has up to 5 million triangles.
+  `room0/slim-plants.py` keeps a share of the leaves, makes those bigger, and
+  thins the wood. This runs in Blender, once, when the models are fetched.
+- **Grass, water and flames are shaders.** The ball floats and drifts ashore.
+- Going through a door takes about 1.5 seconds. People in one place neither see
+  nor hear those in another. What you hold stays behind for now.
+- M5 Max at 1080p, ten people: garden 76, beach 120, campfire 69 frames a second.
+  Not measured on a smaller Mac or on Windows.
+
+Not as decided: the fire and its sparks are a shader and Godot's own particles,
+because there are no Effekseer effects for them yet. Sea, wind and fire are heard,
+made from noise like the other sounds. Still to come: recordings, the open sea, the dunes, and something to do in each place
+besides football.
 
 ## Proposed, not decided
 

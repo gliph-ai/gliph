@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Plays room0, the Godot office. The first run fetches Godot 4.8 and the models.
-#   bin/room0            play
+#   bin/room0            play; --place garden, beach or camp starts there
 #   bin/room0 --test     self-check, no window
 #   bin/room0 --bench N  frame time with N people
 #   bin/room0 --two      two windows, two people, a throwaway Gliph server in between
@@ -17,7 +17,7 @@ if [[ ! -x $GODOT ]]; then
   curl -fsSL -o .tools/SHA512-SUMS.txt "$base/SHA512-SUMS.txt"
   (cd .tools && grep "  $ZIP\$" SHA512-SUMS.txt | shasum -a 512 -c && unzip -qo "$ZIP" && rm "$ZIP")
 fi
-if [[ ! -f .assets-done ]]; then
+if [[ ! -f .assets-done || fetch-assets.py -nt .assets-done || slim-plants.py -nt .assets-done ]]; then
   ./fetch-assets.py
   touch .assets-done
   rm -f .godot/imported-done

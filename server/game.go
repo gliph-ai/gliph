@@ -14,26 +14,41 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
 )
 
 const (
-	gameSilence  = 45 * time.Second // a client sends something every 2 s
-	gameMaxFrame = 16 << 10
+	gameSilence   = 45 * time.Second // a client sends something every 2 s
+	gameMaxFrame  = 16 << 10
+	gameMaxThings = 32 // in one frame
 )
 
-// gameThings is every place that exists in the game and what can be touched in
-// it, as room0/main.gd names them. A new one goes here first.
-var gameThings = map[string][]string{
-	"office": {"ball", "vase_1", "vase_2", "vase_3",
-		"chair_0", "chair_1", "chair_2", "chair_3", "chair_4", "chair_5"},
+// gameMap is one place: what can be touched in it, and how far a thing can be
+// from the middle of the floor. In the office those are the walls: nobody parks
+// the ball where the others cannot reach it.
+type gameMap struct {
+	things []string
+	half   [3]float64
 }
 
-// gameHalf is how far a thing can be from the middle of the floor: the office's
-// walls. Nobody parks the ball where the others cannot reach it.
-var gameHalf = [3]float64{6, 3.1, 4.5}
+// gameMaps is every place that exists in the game, with its things as room0
+// names them. A new one goes here first.
+var gameMaps = map[string]gameMap{
+	"office": {gameChairs(6, "ball", "vase_1", "vase_2", "vase_3"), [3]float64{6, 3.1, 4.5}},
+	"garden": {gameChairs(8, "ball"), [3]float64{40, 20, 40}},
+	"beach":  {gameChairs(4, "ball"), [3]float64{40, 20, 40}},
+	"camp":   {gameChairs(6, "ball"), [3]float64{40, 20, 40}},
+}
+
+func gameChairs(n int, things ...string) []string {
+	for i := range n {
+		things = append(things, fmt.Sprintf("chair_%d", i))
+	}
+	return things
+}
 
 // gamePose is how a person stands. Decoding into it and encoding it again is
 // what keeps extra keys out of the relay (the room.go rule).
@@ -99,10 +114,10 @@ func (p *gamePose) clean() {
 	}
 }
 
-func (b *gameBody) clean() {
+func (b *gameBody) clean(half [3]float64) {
 	for i := range 3 {
 		clampAll(&b.V[i], &b.W[i])
-		b.P[i] = max(-gameHalf[i], min(gameHalf[i], b.P[i]))
+		b.P[i] = max(-half[i], min(half[i], b.P[i]))
 	}
 	for i := range 4 {
 		clampAll(&b.Q[i])
@@ -229,7 +244,7 @@ func (s *Server) handleGameFrame(c *Conn, typ string, raw json.RawMessage) bool 
 		return false
 	}
 	var d gameMsg
-	if len(raw) > gameMaxFrame || json.Unmarshal(raw, &d) != nil || len(d.Things) > len(gameThings["office"]) {
+	if len(raw) > gameMaxFrame || json.Unmarshal(raw, &d) != nil || len(d.Things) > gameMaxThings {
 		s.errTo(c, "", errors.New("malformed game frame"))
 		return true
 	}
@@ -241,7 +256,7 @@ func (s *Server) handleGameFrame(c *Conn, typ string, raw json.RawMessage) bool 
 		return true
 	}
 	if typ == "game.join" {
-		if gameThings[d.Place] == nil {
+		if _, ok := gameMaps[d.Place]; !ok {
 			s.errTo(c, d.Channel, errors.New("no such place"))
 			return true
 		}
@@ -325,7 +340,7 @@ func (s *Server) gameJoin(c *Conn, d *gameMsg) {
 // gameClaim settles who a thing belongs to. Touching wins, except that nobody
 // takes what another person holds.
 func (s *Server) gameClaim(g *gameSeat, p *gamePlace, d *gameMsg) {
-	if !slices.Contains(gameThings[g.place], d.ID) {
+	if !slices.Contains(gameMaps[g.place].things, d.ID) {
 		s.errTo(g.conn, d.Channel, errors.New("no such thing"))
 		return
 	}
@@ -347,7 +362,7 @@ func (s *Server) gameClaim(g *gameSeat, p *gamePlace, d *gameMsg) {
 		t = &gameThing{ID: d.ID}
 		p.things[d.ID] = t
 	}
-	d.Body.clean()
+	d.Body.clean(gameMaps[g.place].half)
 	t.Owner, t.Holder, t.S, t.Claim = g.session, "", d.Body, p.rev+1
 	if d.Hold {
 		t.Holder = g.session
@@ -367,12 +382,14 @@ func (s *Server) gameSend(g *gameSeat, p *gamePlace, d *gameMsg) {
 	}
 	moving := []gameThing{}
 	var settled []gameThing
+	seen := map[string]bool{} // once each: every settled one is an event for everybody
 	for _, u := range d.Things {
 		t := p.things[u.ID]
-		if t == nil || t.Owner != g.session || t.Claim != u.Claim { // lost it while this was on its way
+		if seen[u.ID] || t == nil || t.Owner != g.session || t.Claim != u.Claim { // lost it while this was on its way
 			continue
 		}
-		u.S.clean()
+		seen[u.ID] = true
+		u.S.clean(gameMaps[g.place].half)
 		was := t.S
 		t.S = u.S
 		if was.Rest != t.S.Rest || (t.S.Rest && was != t.S) {

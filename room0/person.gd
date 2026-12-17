@@ -46,7 +46,7 @@ var _key := 0.0
 func _ready() -> void:
 	_g = "f" if who.contains("Female") else "m"
 	collision_layer = 2
-	collision_mask = 1 | 2
+	collision_mask = 1 | 2 | 8     # 8: where a place ends for people, though not for a ball
 	var shape := CollisionShape3D.new()
 	shape.shape = CapsuleShape3D.new()
 	shape.shape.radius = 0.26
@@ -151,7 +151,7 @@ func sit(chair: Node3D) -> void:
 	var out := _roll(true)
 	# the movement ends half a metre behind where it starts: begin in front of the chair
 	_from = out - chair.global_basis * Vector3(0, 0, _curve("sit_down_chair_01", 1.0).z)
-	_from.y = 0.0
+	_from.y = chair.global_position.y
 	sat.emit(chair)
 
 ## Desk chairs roll back to let you in, and up to the desk once you sit. Returns where the chair ends up.
@@ -180,7 +180,7 @@ func _go_to_chair(delta: float) -> void:
 func sit_now(chair: Node3D) -> void:
 	chair.set_meta("user", self)
 	seat = chair
-	global_position = Vector3(chair.global_position.x, 0, chair.global_position.z)
+	global_position = chair.global_position
 	global_rotation.y = chair.global_rotation.y
 	_seated()
 
@@ -277,7 +277,7 @@ func _release(v: Vector3) -> void:
 func _physics_process(delta: float) -> void:
 	match state:
 		"to_chair": _go_to_chair(delta)
-		"seated", "rolling_out": global_position = Vector3(seat.global_position.x, 0, seat.global_position.z)
+		"seated", "rolling_out": global_position = seat.global_position
 		"sitting_down": global_position = _from + global_basis * _curve("sit_down_chair_01", _ap.current_animation_position / _ap.current_animation_length)
 		"standing_up": global_position = _from + global_basis * _curve("sit_stand_up_chair_01", _ap.current_animation_position / _ap.current_animation_length)
 		"stand", "gesture":
