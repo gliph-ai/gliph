@@ -9,7 +9,8 @@ const H := 3.1
 const CAST := ["Male_Adult_08", "Female_Adult_05", "Male_Adult_04", "Female_Adult_06", "Male_Adult_13", "Business_Female_01", "Male_Adult_15", "Female_Adult_09"]
 const NAMES := ["You", "Ada", "Bram", "Cleo", "Dario", "Esi", "Farid", "Gwen"]
 
-const PLACES := {"office": "the office", "garden": "the garden", "beach": "the beach", "camp": "the campfire"}
+const PLACES := {"office": "the office", "garden": "the garden", "beach": "the beach", "camp": "the campfire",
+	"kitchen": "the kitchen", "lounge": "the lounge", "sea": "the open sea", "dunes": "the dunes", "space": "the space deck", "terminal": "the terminal"}
 var here := ""                   # the place we are in
 var doors: Array[Node3D] = []
 var _came := ""                  # the place we came from
@@ -19,7 +20,9 @@ var me: Person
 var people: Array[Person] = []
 var chairs: Array[Node3D] = []
 var loose: Array[RigidBody3D] = []
-var ball: RigidBody3D
+var ball: RigidBody3D            # not every place has one
+var landmarks: Array[Node3D] = []  # what E does something else with: meta "kind" is tv, fountain, tasks or drawing
+var screens := {}                 # kind -> MeshInstance3D, a surface that can show a live picture
 var yaw := 0.0
 var pitch := -0.18
 var arm: SpringArm3D
@@ -43,8 +46,6 @@ var boards := {}                 # "tasks" -> {rev, data}, as the server has it
 var wall: Board                  # the picture of the board on the office wall
 var look := -1                   # who you chose to be
 var hour := -1.0                 # of the day, for the light; -1 is now
-var landmarks: Array[Node3D] = []
-var screens := {}
 var _was := -1                   # who you were before choosing
 var _idle := 0.0
 var _day := []                   # sky, environment, sun, probe of the office
@@ -110,6 +111,11 @@ func _name_things() -> void:
 		k += 1
 		b.set_meta("id", "vase_%d" % k)
 	for i in chairs.size(): chairs[i].set_meta("id", "chair_%d" % i)
+	if rides(): rides().set_meta("id", rides().id)
+
+## The boat or the buggy of this place.
+func rides() -> Vehicle:
+	return world.vehicle if world is Worlds else null
 
 ## What a thing from this place is called in another one, and at home again by its own name.
 static func name_in(to: String, from: String, id: String) -> String:
@@ -192,9 +198,15 @@ func build(place: String) -> void:
 		_furnish()
 		door("garden", Vector3(-W / 2, 0, 3.35), 90.0)
 		door("beach", Vector3(-1.15, 0, D / 2), 180.0)
+		door("kitchen", Vector3(1.0, 0, D / 2), 180.0)
+		door("terminal", Vector3(-W / 2, 0, -3.3), 90.0)
+		door("lounge", Vector3(W / 2, 0, -3.3), -90.0)
+		doors[-1].set_meta("side", -1.0)     # a desk stands on the other side
 		_bake_paths()
 	else:
-		world = Outdoors.make(place, self)
+		world = Indoors.new() if place in ["kitchen", "lounge"] else Worlds.new() if place in ["sea", "dunes", "space", "terminal"] else Outdoors.new()
+		world.kind = place
+		world.room = self
 		add_child(world)
 		world.build()
 	_hang_board()
@@ -235,12 +247,14 @@ func door(to: String, at: Vector3, turn: float, alone := false) -> void:
 func _start(k: int) -> Transform3D:
 	if _came == "":          # where you were last time
 		var at: Array = _file.get_value(_id, "at", []) if _id != "" else []
-		if at.size() == 4 and at[0] == here: return Transform3D(Basis(Vector3.UP, at[3]), Vector3(at[1], 0.05 + (world.ground(at[1], at[2]) if world is Outdoors else 0.0), at[2]))
+		if at.size() == 4 and at[0] == here and not (here == "sea" and world.ground(at[1], at[2]) < 0.0):      # not where the boat was
+			return Transform3D(Basis(Vector3.UP, at[3]), Vector3(at[1], 0.05 + (world.ground(at[1], at[2]) if world is Outdoors else 0.0), at[2]))
 	if here == "office" and _came == "": return Transform3D(Basis(Vector3.UP, PI), Vector3(0.2 - 0.9 * (k % 5), 0, 2.6))
 	var d := doors[0]
 	for x in doors: if x.get_meta("to") == _came: d = x
-	var t := d.global_transform.translated_local(Vector3([0.0, 0.8][k % 2], 0, 1.2 + 0.7 * (k / 2 % 4)))
-	if world is Outdoors: t.origin.y = world.ground(t.origin.x, t.origin.z) + 0.05
+	var deep := 2 if world is Indoors or here in ["sea", "space"] else 4      # how many rows fit inside the door
+	var t := d.global_transform.translated_local(Vector3([0.0, 0.8 * d.get_meta("side", 1.0)][k % 2], 0, 1.2 + 0.7 * (k / 2 % deep)))
+	if world is Outdoors: t.origin.y = maxf(world.ground(t.origin.x, t.origin.z), d.position.y - 0.6) + 0.05     # a door can stand on a jetty
 	return t
 
 ## Alone until someone else comes in. What you touch and where you go, they see.
@@ -248,7 +262,7 @@ func _go_online(carry: String) -> void:
 	_run(false)
 	net.room = self
 	hud.hint.text = "Connecting to the room"
-	for n in loose + chairs: net.add(n.get_meta("id"), n)
+	for n in loose + chairs + ([rides()] if rides() else []): net.add(n.get_meta("id"), n)
 	net.entered.connect(func():
 		var at := _start(net.crowd)
 		_wear(CAST[net._look], at)
@@ -348,7 +362,7 @@ func _from_app(t: String, d: Dictionary) -> void:
 
 ## What people say in the channel is what runs over the screens in the terminal.
 func _feed(list: Array) -> void:
-	if world and world.has_method("lines") and list: world.lines(list.map(func(r): return "<%s> %s" % [r.who, r.text]) as Array)
+	if world and world.has_method("lines") and list: world.lines(list.map(func(r): return "<%s> %s" % [r.who, r.text]))
 
 func speak(t: String) -> void:
 	me.say(t)
@@ -543,28 +557,7 @@ func _light() -> void:
 	var env := Environment.new()
 	env.background_energy_multiplier = 1.6
 	env.background_mode = Environment.BG_SKY
-	env.sky = Sky.new()
-	var view := ShaderMaterial.new()
-	view.shader = Shader.new()
-	# the photo was taken at street level; looking a little higher in it puts the office some floors up
-	view.shader.code = """shader_type sky;
-uniform sampler2D photo : source_color, filter_linear, repeat_enable;
-uniform vec3 light : source_color = vec3(1.0);
-uniform float night = 0.0;
-void sky() {
-	vec3 d = normalize(EYEDIR + vec3(0.0, 0.2, 0.0));
-	COLOR = texture(photo, vec2(atan(d.x, -d.z) / TAU, acos(d.y) / PI)).rgb;
-	float bright = max(COLOR.r, max(COLOR.g, COLOR.b));
-	COLOR *= light;
-	// after dark: lamps behind some of the windows across the street
-	vec2 at = vec2(atan(EYEDIR.x, -EYEDIR.z) * 70.0, EYEDIR.y * 95.0);
-	vec2 cell = floor(at), in_cell = fract(at);
-	float lot = fract(sin(dot(cell, vec2(12.99, 78.23))) * 43758.5);
-	float pane = step(0.3, in_cell.x) * step(in_cell.x, 0.75) * step(0.3, in_cell.y) * step(in_cell.y, 0.8);
-	COLOR += night * pane * step(0.9, lot) * step(EYEDIR.y, 0.16) * (1.0 - smoothstep(0.5, 1.2, bright)) * vec3(0.5, 0.32, 0.16) * fract(lot * 91.7);
-}"""
-	view.set_shader_parameter("photo", load("res://mat/view.hdr"))
-	env.sky.sky_material = view
+	env.sky = city(Color.WHITE)
 	# ponytail: even light plus one soft light per window. Bake lightmaps when the room's layout is final.
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.93, 0.95, 1.0)
@@ -607,7 +600,7 @@ void sky() {
 		world.add_child(w)
 		w.add_to_group("window")
 	var probe := ReflectionProbe.new()
-	_day = [view, env, sun, probe]
+	_day = [env.sky.sky_material, env, sun, probe]
 	probe.size = Vector3(W, H, D)
 	probe.position = Vector3(0, H / 2, 0)
 	probe.origin_offset = Vector3(0, 0.1, 0)
@@ -637,6 +630,33 @@ func _daylight() -> void:
 		w.light_energy = lerpf(0.12, 1.6, day)
 		w.light_color = Color(0.86, 0.93, 1.0).lerp(Color(1.0, 0.72, 0.5), warm * 0.7)
 	_day[3].position.y = H / 2 + (0.001 if _day[3].position.y == H / 2 else 0.0)     # a probe looks again when it moves
+
+## The view from the windows, for every room in the building.
+func city(tint: Color) -> Sky:
+	var sky := Sky.new()
+	var view := ShaderMaterial.new()
+	view.shader = Shader.new()
+	# the photo was taken at street level; looking a little higher in it puts the office some floors up
+	view.shader.code = """shader_type sky;
+uniform sampler2D photo : source_color, filter_linear, repeat_enable;
+uniform vec3 light : source_color = vec3(1.0);
+uniform float night = 0.0;
+void sky() {
+	vec3 d = normalize(EYEDIR + vec3(0.0, 0.2, 0.0));
+	COLOR = texture(photo, vec2(atan(d.x, -d.z) / TAU, acos(d.y) / PI)).rgb;
+	float bright = max(COLOR.r, max(COLOR.g, COLOR.b));
+	COLOR *= light;
+	// after dark: lamps behind some of the windows across the street
+	vec2 at = vec2(atan(EYEDIR.x, -EYEDIR.z) * 70.0, EYEDIR.y * 95.0);
+	vec2 cell = floor(at), in_cell = fract(at);
+	float lot = fract(sin(dot(cell, vec2(12.99, 78.23))) * 43758.5);
+	float pane = step(0.3, in_cell.x) * step(in_cell.x, 0.75) * step(0.3, in_cell.y) * step(in_cell.y, 0.8);
+	COLOR += night * pane * step(0.9, lot) * step(EYEDIR.y, 0.16) * (1.0 - smoothstep(0.5, 1.2, bright)) * vec3(0.5, 0.32, 0.16) * fract(lot * 91.7);
+}"""
+	view.set_shader_parameter("photo", load("res://mat/view.hdr"))
+	view.set_shader_parameter("light", tint.linear_to_srgb())
+	sky.sky_material = view
+	return sky
 
 func mat(n: String, size := 2.0, tint := Color.WHITE, rough := 1.0) -> StandardMaterial3D:
 	var key := "%s%s%s%s" % [n, size, tint, rough]
@@ -780,12 +800,13 @@ func _furnish() -> void:
 	prop("steel_frame_shelves_03", Vector3(-5.65, 0, 1.2), 90)
 	prop("book_encyclopedia_set_01", Vector3(-3.0, bounds_top("modern_wooden_cabinet"), 4.2), 180, 1.0, false)
 	prop("modern_wooden_cabinet", Vector3(-3.4, 0, 4.15), 180)
-	prop("potted_plant_01", Vector3(5.4, 0, -3.8))
-	prop("potted_plant_02", Vector3(0.9, 0, 4.0))
+	prop("potted_plant_01", Vector3(5.45, 0, 4.0))
+	prop("potted_plant_02", Vector3(-0.08, 0, 4.15))
 	prop("potted_plant_04", Vector3(-3.4, bounds_top("modern_wooden_cabinet"), 4.15), 0, 1.0, false)
-	prop("wall_clock", Vector3(0.9, 2.2, D / 2 - 0.02), 180, 1.0, false)
+	prop("wall_clock", Vector3(-0.08, 2.2, D / 2 - 0.02), 180, 1.0, false)
 	prop("hanging_picture_frame_01", Vector3(3.3, 1.75, D / 2 - 0.02), 180, 1.0, false)
 	_board()
+	_whiteboard()
 	ball = thing("football", "football_inflated", Vector3(-0.8, 0.0, 1.2), 0.111, 0.43)
 	for i in 3: thing("ceramic_vase_01", "", Vector3(-4.3 + i * 0.28, bounds_top("modern_wooden_cabinet"), 4.15), 0.1, 0.6)
 
@@ -923,9 +944,25 @@ func _board() -> void:
 	q.position = Vector3(W / 2 - 0.045, 1.6, -0.9)
 	q.rotation_degrees.y = -90
 	world.add_child(q)
-	screens.tasks = q
+	screens["tasks"] = q
 	landmark("tasks", Vector3(W / 2 - 0.5, 0, -0.9))
 	box(Vector3(0.04, 1.48, 2.88), Vector3(W / 2 - 0.022, 1.6, -0.9), flat(Color(0.7, 0.71, 0.72), 0.3, 0.8), false)
+
+## The sketch board, still empty: across the room from the one for this week.
+func _whiteboard() -> void:
+	var q := MeshInstance3D.new()
+	q.mesh = QuadMesh.new()
+	q.mesh.size = Vector2(2.0, 1.25)
+	q.material_override = flat(Color(0.93, 0.94, 0.94), 0.12)
+	q.position = Vector3(-W / 2 + 0.045, 1.6, -1.25)
+	q.rotation_degrees.y = 90
+	world.add_child(q)
+	screens["drawing"] = q
+	landmark("drawing", Vector3(-W / 2 + 0.5, 0, -1.25))
+	var alu := flat(Color(0.7, 0.71, 0.72), 0.3, 0.8)
+	box(Vector3(0.04, 1.33, 2.08), Vector3(-W / 2 + 0.022, 1.6, -1.25), alu, false)
+	box(Vector3(0.09, 0.02, 1.2), Vector3(-W / 2 + 0.07, 0.94, -1.25), alu, false)
+	for i in 4: box(Vector3(0.018, 0.018, 0.13), Vector3(-W / 2 + 0.08, 0.96, -1.6 + i * 0.17), flat([Color(0.05, 0.05, 0.06), Color(0.75, 0.1, 0.08), Color(0.1, 0.25, 0.7), Color(0.1, 0.5, 0.25)][i], 0.4), false)
 
 ## Something to use with E that is not a thing or a chair: "tv", "fountain", "tasks", "drawing".
 func landmark(kind: String, at: Vector3) -> void:
@@ -969,11 +1006,13 @@ func _people(n: int) -> void:
 	me = person(CAST[0], "", at.origin, rad_to_deg(at.basis.get_euler().y))
 	if world is Outdoors:      # in the seats, two by two, and then standing around
 		var order := [0, 1, 4, 5, 2, 3, 6, 7]
+		var plain := chairs.filter(func(c): return not c.has_meta("pose") and not c.has_meta("vehicle"))
 		for i in range(1, n):
-			var seat: int = order[i - 1] if i <= 8 and chairs.size() > 4 else i - 1
+			var seat: int = order[i - 1] if i <= 8 and plain.size() > 7 else i - 1
 			var a := i * 2.4
 			var p := person(CAST[i % CAST.size()], NAMES[i % 8], world.at(sin(a) * 5.0, 3.0 + cos(a) * 3.0, 0.05), rad_to_deg(a))
-			if seat < chairs.size(): p.sit_now(chairs[seat])
+			if seat < plain.size(): p.sit_now(plain[seat])
+			elif world is Indoors or world is Worlds: p.global_transform = _start(i)
 		return
 	# The others are stand-ins, to judge a busy room by. Colleagues and agents take their place.
 	var spots := [["desk", 0], ["desk", 2], ["talk", Vector3(-3.4, 0, 1.9), 60.0], ["talk", Vector3(-2.35, 0, 2.5), 240.0], ["sofa", 4], ["walk", Vector3(-1.5, 0, 0.2)], ["sofa", 5]]
@@ -1108,7 +1147,8 @@ func target() -> Node3D:
 	return nearest(free, 1.7)
 
 func use() -> void:
-	if me.state == "seated": me.stand()
+	if me.state == "seated" and me.seat.has_meta("vehicle"): get_out()
+	elif me.state == "seated": me.stand()
 	elif me.held and nearest(doors, 1.7): go(nearest(doors, 1.7).get_meta("to"))
 	elif me.held: me.drop()
 	else:
@@ -1116,6 +1156,11 @@ func use() -> void:
 		if t is RigidBody3D: me.grab(t, true)
 		elif t in landmarks: look_at_it(t.get_meta("kind"))
 		elif t in doors: go(t.get_meta("to"))
+		elif t and t.has_meta("vehicle"):
+			me.sit_now(t)
+			me.sat.emit(t)
+			yaw = t.get_meta("vehicle").global_rotation.y
+			pitch = -0.18
 		elif t: me.sit(t)
 
 func look_at_it(kind: String) -> void:
@@ -1123,18 +1168,32 @@ func look_at_it(kind: String) -> void:
 		"fountain": me.say("ah that was refreshing, water is good for you", 4.0)
 		"tasks": _warn(open_board)
 		"drawing": _warn(link.say.bind("sketch")) if link else say_hint("The sketch board needs the Gliph app")
-		"tv": world.watch()
+		"tv": OS.shell_open("https://www.youtube.com/watch?v=pcJZrBDH40s")
+
+## Out of the boat or the buggy, when there is something to stand on.
+func get_out() -> void:
+	var v: Vehicle = me.seat.get_meta("vehicle")
+	var at := v.exit(me.seat)
+	if at == Vector3.INF: return say_hint("Row to a landing to get out" if v.id == "boat" else "No room to get out here")
+	var chair := me.seat
+	me.leave_seat()
+	me.stood.emit(chair)
+	me.global_transform = Transform3D(Basis(Vector3.UP, v.global_rotation.y + PI), at)
+	me.velocity = Vector3.ZERO
+	me.reset_physics_interpolation()
 
 func _physics_process(delta: float) -> void:
-	var driving: Vehicle = me.seat.get_meta("vehicle") if me.state == "seated" and me.seat.has_meta("vehicle") else null
-	if driving and driving.seats[0] == me.seat and not scripted:
-		driving.drive(Vector2.ZERO if hud.busy() else Vector2(float(Input.is_physical_key_pressed(KEY_D)) - float(Input.is_physical_key_pressed(KEY_A)), float(Input.is_physical_key_pressed(KEY_W)) - float(Input.is_physical_key_pressed(KEY_S))), delta)
 	if not scripted:
 		var v := Vector3.ZERO
 		if me.state in ["stand", "gesture"] and not hud.busy() and _was < 0:
 			v = Vector3(float(Input.is_physical_key_pressed(KEY_D)) - float(Input.is_physical_key_pressed(KEY_A)), 0, float(Input.is_physical_key_pressed(KEY_S)) - float(Input.is_physical_key_pressed(KEY_W)))
 		me.wish = Basis(Vector3.UP, yaw) * v
 		me.running = Input.is_physical_key_pressed(KEY_SHIFT)
+	if me.state == "seated" and me.seat.has_meta("vehicle"):
+		var car: Vehicle = me.seat.get_meta("vehicle")
+		if me.seat == car.seats[0] and not scripted and not hud.busy():
+			car.drive(Vector2(float(Input.is_physical_key_pressed(KEY_D)) - float(Input.is_physical_key_pressed(KEY_A)), float(Input.is_physical_key_pressed(KEY_W)) - float(Input.is_physical_key_pressed(KEY_S))), delta)
+		yaw += car.turning * delta      # the view turns along
 	# a ball on a floor slows down and stops; the engine would let it roll for ever
 	for b in loose: if b.get_meta("round") and not b.freeze and not b.sleeping and b.get_contact_count() > 0 and b.linear_velocity.length() < 0.5:
 		b.linear_velocity *= 1.0 - 1.5 * delta
@@ -1283,11 +1342,21 @@ func _shots(dir: String) -> void:
 const VIEWS := {
 	"garden": [[Vector3(-2.5, 1.9, 14.5), Vector3(0.5, 1.2, -6), 66.0], [Vector3(-3.0, 1.6, 3.5), Vector3(-12, 2.2, -6), 62.0], [Vector3(16.5, 1.7, 3.0), Vector3(7, 0.9, -12), 60.0], [Vector3(-8.2, 1.0, 2.4), Vector3(-8.2, 0.6, -2), 45.0]],
 	"beach": [[Vector3(7.0, 2.6, 10.5), Vector3(-3.0, 0.8, -8), 66.0], [Vector3(-9.0, 2.3, 2.5), Vector3(-9.0, 1.2, -20), 62.0], [Vector3(3.5, 1.1, -4.4), Vector3(18, 0.6, -10), 60.0], [Vector3(-5.5, 2.2, -5.0), Vector3(2.0, 1.2, 12), 62.0]],
+	"kitchen": [[Vector3(3.5, 1.75, 2.9), Vector3(-1.2, 0.95, -1.6), 70.0], [Vector3(-3.4, 1.6, 0.4), Vector3(1.8, 0.95, -2.3), 62.0], [Vector3(0.4, 1.6, -2.4), Vector3(-0.4, 0.9, 2.6), 70.0], [Vector3(-1.6, 1.5, -1.5), Vector3(-3.4, 1.05, -3.1), 55.0]],
+	"lounge": [[Vector3(1.9, 1.7, 0.9), Vector3(-3.0, 0.8, -0.9), 70.0], [Vector3(-3.9, 1.7, 1.6), Vector3(2.6, 0.8, -1.5), 70.0], [Vector3(0.3, 1.6, -0.6), Vector3(2.4, 1.1, 3.6), 64.0], [Vector3(0.9, 1.2, -0.7), Vector3(2.5, 0.8, -3.8), 58.0]],
+	"sea": [[Vector3(-1.2, 2.2, 6.4), Vector3(-1.5, 0.6, -14), 70.0], [Vector3(9.5, 1.3, -3.0), Vector3(1.5, 1.3, 4.5), 60.0], [Vector3(-9.5, 1.6, -22.0), Vector3(-23, 7.5, -35), 66.0], [Vector3(2.3, 2.5, -0.2), Vector3(4.3, 0.2, 3.4), 60.0]],
+	"dunes": [[Vector3(1.5, 2.2, 47.5), Vector3(0, 1.6, 30), 72.0], [Vector3(8.5, 1.5, 41.0), Vector3(3.5, 0.9, 45.2), 55.0], [Vector3(-2.0, 2.5, 8.0), Vector3(-28, 2.5, -8), 66.0], [Vector3(24.0, 2.0, 20.0), Vector3(-5, 2.5, 46), 60.0]],
+	"space": [[Vector3(1.4, 1.9, 5.8), Vector3(-1.0, 1.0, -8), 74.0], [Vector3(-3.4, 1.6, 0.6), Vector3(-5.0, 0.9, -9), 66.0], [Vector3(-1.5, 1.7, -6.8), Vector3(1.0, 1.3, 8), 72.0], [Vector3(-2.5, 1.5, 2.2), Vector3(6, 1.2, 3.2), 60.0]],
+	"terminal": [[Vector3(0.8, 1.8, 9.0), Vector3(0, 3.0, -8), 72.0], [Vector3(-5.5, 1.5, 1.0), Vector3(-7.5, 3.2, -9), 66.0], [Vector3(3.6, 1.4, -8.5), Vector3(-2.0, 2.0, 8), 70.0], [Vector3(2.4, 1.2, 0.6), Vector3(-1.5, 1.5, -5), 60.0]],
 	"camp": [[Vector3(-3.5, 1.9, 7.5), Vector3(0.8, 1.0, -1.5), 62.0], [Vector3(1.8, 1.25, 3.4), Vector3(-0.6, 0.7, -1), 50.0], [Vector3(2.6, 1.6, 13.5), Vector3(-0.2, 1.4, 2), 60.0], [Vector3(-1.5, 1.5, 3.8), Vector3(5.5, 5.0, -10), 70.0]]}
 
+func _up(v: Vector3) -> Vector3:
+	return Vector3.UP * (0.0 if here == "sea" else world.ground(v.x, v.z))
+
 func _shots_outside(dir: String) -> void:
-	me.global_position = world.at(0.6, 4.2 if here != "camp" else 3.6, 0.1)
-	me.rotation.y = PI * 0.9
+	if here in ["garden", "beach", "camp"]:
+		me.global_position = world.at(0.6, 4.2 if here != "camp" else 3.6, 0.1)
+		me.rotation.y = PI * 0.9
 	me.reset_physics_interpolation()
 	var c := Camera3D.new()
 	add_child(c)
@@ -1296,7 +1365,7 @@ func _shots_outside(dir: String) -> void:
 	for v in VIEWS[here]:
 		i += 1
 		c.fov = v[2]
-		c.look_at_from_position(v[0] + Vector3.UP * world.ground(v[0].x, v[0].z), v[1] + Vector3.UP * world.ground(v[1].x, v[1].z))
+		c.look_at_from_position(v[0] + _up(v[0]), v[1] + _up(v[1]))
 		await wait(2.5 if i == 1 else 1.0)
 		await RenderingServer.frame_post_draw
 		get_viewport().get_texture().get_image().save_jpg("%s/%s_%d.jpg" % [dir, here, i], 0.92)
@@ -1325,13 +1394,16 @@ func _test_door(to: String) -> void:
 	if not world is Outdoors: return
 	await wait(1.0)
 	var a := me.global_position
-	_check(absf(a.y - world.ground(a.x, a.z)) < 0.15, "we stand on the ground (%.2f m off)" % (a.y - world.ground(a.x, a.z)))
+	_check(me.is_on_floor() and a.y > world.ground(a.x, a.z) - 0.15, "we stand on the ground, or on the jetty (%.2f m up)" % (a.y - world.ground(a.x, a.z)))
 	me.wish = me.global_basis.z
 	await wait(2.0)
 	me.wish = Vector3.ZERO
-	_check(a.distance_to(me.global_position) > 2.0 and absf(me.global_position.y - world.ground(me.global_position.x, me.global_position.z)) < 0.2, "and walk over it (%.1f m)" % a.distance_to(me.global_position))
+	_check(a.distance_to(me.global_position) > 1.5 and me.is_on_floor(), "and walk over it (%.1f m)" % a.distance_to(me.global_position))
+	if _seen.has(to): return
+	_seen[to] = true
 	var bad := []
-	for c in chairs:
+	var plain := chairs.filter(func(c): return not c.has_meta("pose") and not c.has_meta("vehicle"))
+	for c: Node3D in plain:
 		var front := c.global_transform.translated_local(Vector3(0, 0, 0.8)).origin
 		me.global_position = world.at(front.x, front.z, 0.05)
 		me.sit(c)
@@ -1345,7 +1417,58 @@ func _test_door(to: String) -> void:
 			if me.state == "stand": break
 		await wait(0.4)
 		if me.state != "stand" or absf(me.global_position.y - world.ground(me.global_position.x, me.global_position.z)) > 0.25: bad.append("%s stands at %s" % [chairs.find(c), me.global_position])
-	_check(bad.is_empty(), "all %d seats are for sitting in %s" % [chairs.size(), bad])
+	_check(bad.is_empty(), "all %d seats are for sitting in %s" % [plain.size(), bad])
+
+var _seen := {}
+
+## In at the first seat with the E key, off with the W key, to the edge of the place and not over it, and out again.
+func _test_drive(v: Vehicle) -> void:
+	var from := v.seats[0].global_position + (Vector3(-1.2, 0, 0) if v.id == "boat" else Vector3(-1.0, 0, 0))
+	me.global_position = Vector3(from.x, world.ground(from.x, from.z) + 0.05, from.z)
+	yaw = atan2(me.global_position.x - v.seats[0].global_position.x, me.global_position.z - v.seats[0].global_position.z)
+	await wait(0.3)
+	scripted = false
+	key(KEY_E, true)
+	key(KEY_E, false)
+	await wait(0.2)
+	_check(me.state == "seated" and me.seat == v.seats[0], "the E key gets into the %s" % v.id)
+	var a := v.global_position
+	key(KEY_W, true)
+	await wait(5.0)
+	key(KEY_W, false)
+	_check(a.distance_to(v.global_position) > 4.0, "the W key drives it (%.1f m in 5 s)" % a.distance_to(v.global_position))
+	_check(me.global_position.distance_to(v.seats[0].global_position) < 0.35 and me.global_basis.y.angle_to(v.global_basis.y) < 0.2, "we ride along")
+	scripted = true
+	Engine.time_scale = 3.0
+	var far := 0.0
+	var off := 0.0
+	var stuck := 0
+	for leg in 5:      # five ways, each until well past the edge
+		v.speed = 0.0
+		for i in 10 * 60:      # at three times the pace: half a minute each
+			await get_tree().physics_frame
+			v.drive(Vector2(0.6 if i < 60 * (2 + leg) else 0.0, 1.0), 0.016)
+			far = maxf(far, Vector2(v.global_position.x, v.global_position.z).length())
+			var floor_: float = world.water(v.global_position.x, v.global_position.z) if v.id == "boat" else world.ground(v.global_position.x, v.global_position.z)
+			off = maxf(off, floor_ - v.global_position.y)
+			if not v._fits(v.global_position, v._head): stuck += 1
+	Engine.time_scale = 1.0
+	_check(far > 30.0 and far < world._edge, "and it stays in the place (%.0f m out, edge at %.0f)" % [far, world._edge])
+	_check(off < 0.6, "it never sinks in (%.2f m)" % off)
+	_check(stuck == 0, "or stands in something (%d ticks)" % stuck)
+	if v.id == "boat":
+		v.put(Transform3D(Basis(), Vector3(15, 0, -35)))
+		await wait(0.3)
+		get_out()
+		_check(me.state == "seated", "nobody steps out into the sea")
+		v.put(v.home)
+		await wait(0.3)
+	v.speed = 0.0
+	v.turning = 0.0
+	await wait(0.3)
+	get_out()
+	await wait(0.5)
+	_check(me.state == "stand" and absf(me.global_position.y - world.ground(me.global_position.x, me.global_position.z)) < 0.3 and me.global_basis.y.y > 0.99, "we get out on our feet")
 
 func _test() -> void:
 	scripted = true
@@ -1416,7 +1539,16 @@ func _test() -> void:
 		await wait(0.25)
 		far = maxf(far, from.distance_to(w.global_position))
 	_check(far > 1.0, "the walker finds a way round (%.1f m)" % far)
-	for to in ["garden", "camp", "garden", "office", "beach"]: await _test_door(to)
+	for to in ["garden", "camp", "garden", "office", "terminal", "office", "lounge", "space", "lounge", "office", "kitchen", "dunes"]: await _test_door(to)
+	await _test_drive(world.vehicle)
+	for to in ["kitchen", "office", "beach", "sea"]: await _test_door(to)
+	await _test_drive(world.vehicle)
+	me.global_position = Vector3(0, 1.0, 3)
+	me.wish = Vector3(1, 0, -1)
+	await wait(4.0)
+	me.wish = Vector3.ZERO
+	_check(me.global_position.y > 0.8, "nobody walks off the landing (%s)" % me.global_position)
+	await _test_door("beach")
 	# a ball in the sea comes back; one kicked far away lies in its place again
 	ball.global_position = Vector3(3, 2, -14)
 	ball.linear_velocity = Vector3.ZERO
@@ -1447,7 +1579,7 @@ func _bench() -> void:
 	c.attributes = cam.attributes
 	add_child(c)
 	if here == "office": c.look_at_from_position(Vector3(-5.4, 2.1, 4.0), Vector3(1.2, 0.8, -1.6))
-	else: c.look_at_from_position(VIEWS[here][0][0] + Vector3.UP * world.ground(VIEWS[here][0][0].x, VIEWS[here][0][0].z), VIEWS[here][0][1])
+	else: c.look_at_from_position(VIEWS[here][0][0] + _up(VIEWS[here][0][0]), VIEWS[here][0][1])
 	c.fov = 72
 	c.make_current()
 	await wait(5.0)

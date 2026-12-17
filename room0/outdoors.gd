@@ -16,12 +16,8 @@ var _edge := 0.0
 var _t := 0.0
 var _terrain: Terrain3D
 var _seen_by: Camera3D
-
-static func make(kind_: String, room_) -> Outdoors:
-	var o := Outdoors.new()
-	o.kind = kind_
-	o.room = room_
-	return o
+var _water: ShaderMaterial
+var _glow := 3.4                 # how bright the fire is
 
 func build() -> void:
 	_noise.seed = 4
@@ -124,8 +120,9 @@ func _ground(textures: Array, paint: Callable) -> void:
 		a.albedo_texture = load("res://ground/%s_color.png" % textures[i][0])
 		a.normal_texture = load("res://ground/%s_normal.png" % textures[i][0])
 		a.uv_scale = 1.0 / textures[i][1]
-		a.detiling_rotation = 0.12
-		a.detiling_shift = 0.1
+		if textures[i][0] != "aerial_beach_01":      # its ripples all run one way
+			a.detiling_rotation = 0.12
+			a.detiling_shift = 0.1
 		if textures[i].size() > 2: a.albedo_color = textures[i][2]
 		t.assets.set_texture_asset(i, a)
 	t.set_clipmap_target(self)   # until there is a camera
@@ -172,8 +169,8 @@ func lost(p: Vector3) -> bool:
 	return Vector2(p.x, p.z).length() > _edge + 0.8 or p.y < ground(p.x, p.z) - 0.6
 
 ## Somewhere to sit that is `top` above the ground, facing `turn`.
-func _seat(x: float, z: float, top: float, turn: float) -> void:
-	room._seat(at(x, z, top - 0.45), turn)
+func _seat(x: float, z: float, top: float, turn: float) -> Node3D:
+	return room._seat(at(x, z, top - 0.45), turn)
 
 ## Two places next to each other on a bench or a log.
 func _pair(x: float, z: float, top: float, turn: float, half: float, forward := 0.0) -> void:
@@ -520,6 +517,7 @@ func _garden() -> void:
 	grass(34.0, 46.0, Vector2(0.06, 0.15), Color(0.17, 0.25, 0.1), Color(0.41, 0.5, 0.23), func(x, z): return open.call(x, z) * (0.75 if field.call(x, z) else 1.0))
 	var free := func(x, z) -> bool: return not field.call(x, z) and path_at.call(x, z) > 2.5 and Vector2(x + 8.0, z + 3.0).length() > 6.0
 	plants("jacaranda_tree", PackedVector3Array([at(-11.5, -5.5, -0.1)]), Vector2(0.6, 0.6), 0.5, 0.0, Color(1.2, 1.35, 0.9))
+	var fork: Vector3 = (get_child(-1) as Node3D).transform * Vector3(0.5, 3.3, -0.4)
 	var green := Color(1.15, 1.3, 0.85)
 	plants("tree_small_02", spread(30, 21.0, 62.0, 6.0, free), Vector2(1.2, 2.1), 0.14, 0.0, green)
 	plants("island_tree_01", spread(16, 24.0, 62.0, 8.0, free), Vector2(1.1, 1.8), 0.16, 0.0, green)
@@ -537,9 +535,100 @@ func _garden() -> void:
 	room.door("office", at(0.3, 16.6), 180.0, true)
 	room.door("camp", at(-4.5, -14.0), 10.0, true)
 	prop("wooden_lantern_01", -8.1, -1.5, 10.0, 0.6, 0.74, false)
+	_fountain(at(2.2, 12.3), -115.0)
 	_goal(at(10.0, -12.0), 0.0)
 	_goal(at(10.0, 10.0), 180.0)
 	room.ball = room.thing("football", "football_inflated", at(10.0, -2.0), 0.111, 0.43)
+	_branch(fork)
+
+## A low limb of the big tree, out over the path, where two can sit.
+func _branch(from: Vector3) -> void:
+	var m: StandardMaterial3D = room.flat(Color(0.8, 0.8, 0.8), 1.0)
+	m.albedo_texture = load("res://plants/jacaranda_tree/jacaranda_tree_trunk_color.png")
+	m.normal_enabled = true
+	m.normal_texture = load("res://plants/jacaranda_tree/jacaranda_tree_trunk_normal.jpg")
+	m.uv1_scale = Vector3(1, 1.6, 1)
+	var line := [from + Vector3(0.05, 0.2, 0.35), from + Vector3(0.1, 0.36, 0.75), from + Vector3(0.22, 0.5, 1.3), from + Vector3(0.22, 0.55, 2.0), from + Vector3(0.15, 0.6, 2.8), from + Vector3(0.0, 0.72, 3.5), from + Vector3(-0.1, 1.15, 4.2), from + Vector3(0.0, 1.8, 4.7)]
+	_limb(line, 0.2, 0.05, m)
+	_limb([line[4], line[4] + Vector3(0.35, 0.35, 0.5), line[4] + Vector3(0.6, 0.95, 0.9), line[4] + Vector3(0.65, 1.7, 1.2)], 0.075, 0.02, m)
+	for z in [2.05, 2.8]:
+		var s: Node3D = room._seat(from + Vector3(0.25 - (z - 2.0) * 0.09, 0.55 + (z - 2.0) * 0.06 + 0.13, z), 90.0)
+		s.set_meta("pose", "perch")
+
+## A round limb along these points, thinner towards its end.
+func _limb(line: Array, r0: float, r1: float, m: Material) -> void:
+	var curve := Curve3D.new()
+	for i in line.size():
+		var t: Vector3 = (line[mini(i + 1, line.size() - 1)] - line[maxi(i - 1, 0)]) / 6.0
+		curve.add_point(line[i], -t, t)
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	const N := 14
+	var n := int(curve.get_baked_length() / 0.08)
+	for i in n + 1:
+		var f := float(i) / n
+		var tf := curve.sample_baked_with_rotation(f * curve.get_baked_length())
+		for k in N + 1:
+			var a := TAU * k / N
+			var out := tf.basis.x * cos(a) + tf.basis.y * sin(a)
+			var r := lerpf(r0, r1, f) * (1.0 + 0.09 * sin(a * 3.0 + f * 9.0) + 0.06 * sin(f * 60.0 + a))
+			st.set_uv(Vector2(float(k) / N, f * curve.get_baked_length()))
+			st.add_vertex(tf.origin + out * r)
+	for i in n: for k in N:
+		var p := i * (N + 1) + k
+		for q in [p, p + N + 1, p + 1, p + 1, p + N + 1, p + N + 2]: st.add_index(q)
+	st.generate_normals()
+	st.generate_tangents()
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	mi.material_override = m
+	add_child(mi)
+
+## Press and drink: a stone post with a steel bowl. Water stands in an arc over it.
+func _fountain(p: Vector3, turn: float) -> void:
+	var f := Node3D.new()
+	f.position = p
+	f.rotation_degrees.y = turn
+	add_child(f)
+	var stone: Material = room.mat("grey_plaster", 1.2, Color(0.55, 0.54, 0.51))
+	var steel: Material = room.flat(Color(0.66, 0.67, 0.69), 0.22, 0.95)
+	var part := func(mesh: PrimitiveMesh, at_: Vector3, m: Material) -> MeshInstance3D:
+		var mi := MeshInstance3D.new()
+		mi.mesh = mesh
+		mi.position = at_
+		mi.material_override = m
+		f.add_child(mi)
+		return mi
+	var tin := func(r0: float, r1: float, h: float) -> CylinderMesh:
+		var c := CylinderMesh.new()
+		c.bottom_radius = r0
+		c.top_radius = r1
+		c.height = h
+		c.radial_segments = 40
+		return c
+	part.call(tin.call(0.42, 0.42, 0.06), Vector3(0, 0.02, 0), stone)
+	part.call(tin.call(0.19, 0.15, 0.82), Vector3(0, 0.44, 0), stone)
+	var bowl := tin.call(0.1, 0.235, 0.1) as CylinderMesh
+	bowl.cap_top = false
+	var dish: StandardMaterial3D = steel.duplicate()
+	dish.cull_mode = BaseMaterial3D.CULL_DISABLED
+	part.call(bowl, Vector3(0, 0.9, 0), dish)
+	var rim := TorusMesh.new()
+	rim.inner_radius = 0.226
+	rim.outer_radius = 0.248
+	part.call(rim, Vector3(0, 0.95, 0), steel)
+	var wet: StandardMaterial3D = room.flat(Color(0.75, 0.88, 0.95, 0.42), 0.02)
+	wet.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	part.call(tin.call(0.125, 0.125, 0.004), Vector3(0, 0.872, 0), wet)
+	part.call(tin.call(0.014, 0.012, 0.09), Vector3(-0.13, 0.95, 0), steel)
+	part.call(tin.call(0.024, 0.024, 0.02), Vector3(0, 0.86, 0.195), steel).rotation.x = PI / 2
+	for i in 12:
+		var u := (i + 0.5) / 12.0
+		var drop: MeshInstance3D = part.call(tin.call(0.0075, 0.0075, 0.034), Vector3(-0.125 + 0.2 * u, 0.995 + 0.4 * u * (1.0 - u) - 0.1 * u * u, 0), wet)
+		drop.rotation.z = -PI / 2 + atan(2.0 * (1.0 - 2.0 * u) - u)
+	_post(p + Vector3.DOWN * 2.9, 0.24)
+	room.landmark("fountain", p)
+	Sound.loop(f, "sea", -34.0, 1.5)
 
 const SEA := """shader_type spatial;
 render_mode cull_disabled, specular_schlick_ggx, diffuse_burley;
@@ -548,26 +637,32 @@ uniform sampler2D spots : repeat_enable, filter_linear_mipmap;
 uniform sampler2D screen : hint_screen_texture, filter_linear_mipmap;
 uniform sampler2D depths : hint_depth_texture, filter_nearest;
 uniform float flat_from = 60.0;
+uniform bool open = false;        // out at sea: no beach to roll towards
+uniform float clock;
+uniform vec4 waves[4];            // direction, length, height
+uniform vec4 hull;                // a boat keeps its inside dry: where it is, and the sine and cosine of its turn
 varying vec3 w;
 varying float crest;
 vec3 wave(vec2 p, vec2 dir, float len, float high, float steep, inout vec3 n) {
 	float k = TAU / len;
-	float f = k * (dot(dir, p) - sqrt(9.8 / k) * TIME);
+	float f = k * (dot(dir, p) - sqrt(9.8 / k) * clock);
 	n.xz -= dir * k * high * cos(f);
 	return vec3(dir.x * steep * high * cos(f), high * sin(f), dir.y * steep * high * cos(f));
 }
 void vertex() {
 	w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	// waves roll towards the sand, and get low in shallow water and far away
-	float calm = (1.0 - smoothstep(-26.0, -4.0, w.z)) * (1.0 - smoothstep(flat_from * 0.6, flat_from, length(w.xz)));
-	calm += 0.12 * step(0.001, calm);
+	float calm = 1.0 - smoothstep(flat_from * 0.6, flat_from, length(w.xz));
+	if (!open) {
+		calm *= 1.0 - smoothstep(-26.0, -4.0, w.z);
+		calm += 0.12 * step(0.001, calm);
+	}
 	vec3 n = vec3(0.0, 1.0, 0.0);
 	vec3 o = vec3(0.0);
-	o += wave(w.xz, normalize(vec2(0.1, 1.0)), 13.0, 0.22 * calm, 0.8, n);
-	o += wave(w.xz, normalize(vec2(-0.35, 1.0)), 7.5, 0.11 * calm, 0.7, n);
-	o += wave(w.xz, normalize(vec2(0.6, 0.8)), 4.1, 0.05 * calm, 0.6, n);
-	o += wave(w.xz, normalize(vec2(-0.9, 0.5)), 2.3, 0.025 * calm, 0.5, n);
-	o.y += 0.06 * sin(TIME * 0.7 + w.x * 0.08);      // the edge creeps up the sand and back
+	for (int i = 0; i < 4; i++) {
+		o += wave(w.xz, normalize(waves[i].xy), waves[i].z, waves[i].w * calm, 0.7, n);
+	}
+	o.y += 0.06 * sin(clock * 0.7 + w.x * 0.08);      // the edge creeps up the sand and back
 	VERTEX += o;
 	w += o;
 	crest = o.y;
@@ -575,33 +670,38 @@ void vertex() {
 }
 void fragment() {
 	vec2 p = w.xz;
-	vec3 a = texture(ripple, p * 0.11 + TIME * vec2(0.012, 0.03)).rgb * 2.0 - 1.0;
-	vec3 b = texture(ripple, p * 0.037 - TIME * vec2(0.009, -0.014)).rgb * 2.0 - 1.0;
-	vec3 c = texture(ripple, p * 0.43 + TIME * vec2(-0.03, 0.05)).rgb * 2.0 - 1.0;
+	vec2 b0 = w.xz - hull.xy;
+	float along = 0.5 - (b0.x * hull.z + b0.y * hull.w) / 4.2;      // Vehicle.beam, from stern to bow
+	float beam = mix(0.5, 0.74, smoothstep(0.0, 0.42, along)) * sqrt(max(0.0, 1.0 - pow(smoothstep(0.42, 1.0, along), 2.4)));
+	if (open && along > 0.0 && along < 1.0 && abs(b0.x * hull.w - b0.y * hull.z) < beam - 0.06) discard;
+	vec3 a = texture(ripple, p * 0.11 + clock * vec2(0.012, 0.03)).rgb * 2.0 - 1.0;
+	vec3 b = texture(ripple, p * 0.037 - clock * vec2(0.009, -0.014)).rgb * 2.0 - 1.0;
+	vec3 c = texture(ripple, p * 0.43 + clock * vec2(-0.03, 0.05)).rgb * 2.0 - 1.0;
 	float dist = length(VERTEX);
 	float fine = 1.0 / (1.0 + dist * 0.02);
 	vec2 tilt = (a.xy * 0.5 + b.xy * 0.6 + c.xy * 0.25) * mix(0.16, 0.34, fine);
 	vec3 n = normalize((VIEW_MATRIX * vec4(tilt.x, 0.0, tilt.y, 0.0)).xyz + NORMAL * (FRONT_FACING ? 1.0 : -1.0));
 	vec2 uv = SCREEN_UV + n.xy * 0.02 * clamp(4.0 / dist, 0.0, 1.0);
-	float d = texture(depths, uv).r;
+	float d = max(texture(depths, uv).r, 1e-6);
 	vec4 v = INV_PROJECTION_MATRIX * vec4(uv * 2.0 - 1.0, d, 1.0);
 	float deep = max(0.0, -v.z / v.w + VERTEX.z);
 	if (deep <= 0.0) {
 		uv = SCREEN_UV;
 	}
-	float d0 = texture(depths, SCREEN_UV).r;
+	float d0 = max(texture(depths, SCREEN_UV).r, 1e-6);
 	vec4 v0 = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, d0, 1.0);
 	vec3 floor_w = (INV_VIEW_MATRIX * vec4(v0.xyz / v0.w, 1.0)).xyz;
 	float below = max(0.0, w.y - floor_w.y);        // how deep it is here
 	vec3 behind = textureLod(screen, uv, 0.0).rgb;
 	vec3 take = exp(-vec3(1.1, 0.34, 0.26) * max(deep, below) * 0.9);
 	vec3 body = vec3(0.006, 0.05, 0.062);
-	float lace = texture(spots, p * 0.16 + a.xy * 0.03 + TIME * vec2(0.0, 0.02)).r;
-	float lace2 = texture(spots, p * 0.5 - TIME * vec2(0.02, 0.0)).r;
+	float lace = texture(spots, p * 0.16 + a.xy * 0.03 + clock * vec2(0.0, 0.02)).r;
+	float lace2 = texture(spots, p * 0.5 - clock * vec2(0.02, 0.0)).r;
 	float edge = 1.0 - smoothstep(0.0, 0.13, below);
-	float lines = smoothstep(0.75, 1.0, sin(below * 14.0 - TIME * 0.9 + lace * 3.0)) * (1.0 - smoothstep(0.1, 0.8, below));
+	float lines = smoothstep(0.75, 1.0, sin(below * 14.0 - clock * 0.9 + lace * 3.0)) * (1.0 - smoothstep(0.1, 0.8, below));
 	float foam = clamp(edge * smoothstep(0.35, 0.65, lace * 0.8 + edge * 0.3) + lines * smoothstep(0.4, 0.7, lace2) * 0.8, 0.0, 1.0);
-	foam = max(foam, smoothstep(0.24, 0.4, crest) * smoothstep(0.6, 0.85, lace2 * 0.5 + lace * 0.5) * 0.45);
+	float top = open ? 0.36 : 0.24;
+	foam = max(foam, smoothstep(top, top * 1.7, crest) * smoothstep(0.6, 0.85, lace2 * 0.5 + lace * 0.5) * 0.45);
 	float seen = smoothstep(0.0, 0.05, below);
 	NORMAL = mix(n, normalize(NORMAL), foam * 0.6);
 	ALBEDO = mix(body * 0.6, vec3(0.72, 0.74, 0.74), foam * seen);
@@ -611,8 +711,12 @@ void fragment() {
 	METALLIC = 0.0;
 }"""
 
-func _sea() -> void:
+const SURF: Array[Vector4] = [Vector4(0.1, 1.0, 13.0, 0.22), Vector4(-0.35, 1.0, 7.5, 0.11), Vector4(0.6, 0.8, 4.1, 0.05), Vector4(-0.9, 0.5, 2.3, 0.025)]
+
+## `sheets` are [size, middle, steps]: a fine one where the waves are, and wide flat ones out to the horizon.
+func _sea(waves := SURF, sheets := [[Vector2(140, 100), Vector3(0, 0, -50), 280], [Vector2(9000, 4500), Vector3(0, -0.12, -2340), 2], [Vector2(4400, 400), Vector3(-2270, -0.12, 100), 2], [Vector2(4400, 400), Vector3(2270, -0.12, 100), 2]]) -> void:
 	var m := ShaderMaterial.new()
+	_water = m
 	m.shader = Shader.new()
 	m.shader.code = SEA
 	for k in ["ripple", "spots"]:
@@ -633,7 +737,8 @@ func _sea() -> void:
 			t.noise.frequency = 0.03
 			t.invert = true
 		m.set_shader_parameter(k, t)
-	for s in [[Vector2(140, 100), Vector3(0, 0, -50), 280], [Vector2(9000, 4500), Vector3(0, -0.12, -2340), 2], [Vector2(4400, 400), Vector3(-2270, -0.12, 100), 2], [Vector2(4400, 400), Vector3(2270, -0.12, 100), 2]]:
+	m.set_shader_parameter("waves", waves)
+	for s in sheets:
 		var mi := MeshInstance3D.new()
 		mi.mesh = PlaneMesh.new()
 		mi.mesh.size = s[0]
@@ -735,9 +840,38 @@ func _beach() -> void:
 		var middle := n.get_aabb().get_center() * Vector3(1, 0, 1)
 		n.transform = Transform3D(Basis(Vector3.UP, deg_to_rad(c[2] + 180.0)), Vector3(c[1], 0, 0)).translated_local(-middle)
 		_seat(-1.2 - c[1], 6.0, 0.45, 180.0)
-	prop("wooden_crate_02", 2.4, 5.6, 25.0, 1.0)
-	prop("wooden_lantern_01", 2.4, 5.6, 0.0, 0.7, 0.46, false)
+	prop("wooden_crate_02", 2.75, 5.8, 25.0, 1.0)
+	prop("wooden_lantern_01", 2.75, 5.8, 0.0, 0.7, 0.46, false)
 	room.ball = room.thing("football", "football_inflated", at(0.0, 1.5), 0.111, 0.43)
+	room.door("sea", Vector3(-9.0, 0.745, -20.3), 0.0, true)
+	room.doors[-1].set_meta("side", 0.6)
+	_lounger(1.85, 4.9, Color(0.86, 0.84, 0.78))
+	_lounger(-4.3, 6.0, Color(0.86, 0.84, 0.78))
+
+## A wooden bed on the sand with a thin cushion, feet to the sea.
+func _lounger(x: float, z: float, c: Color) -> void:
+	var l := Node3D.new()
+	l.position = at(x, z)
+	l.rotation.y = PI
+	add_child(l)
+	var oak: Material = room.mat("oak_veneer_01", 0.9, Color(0.8, 0.62, 0.45), 0.9)
+	var cloth: Material = room.flat(c, 0.95)
+	var add := func(size: Vector3, p: Vector3, m: Material, tip := 0.0) -> void:
+		var mi := MeshInstance3D.new()
+		mi.mesh = BoxMesh.new()
+		mi.mesh.size = size
+		mi.position = p
+		mi.rotation.x = tip
+		mi.material_override = m
+		l.add_child(mi)
+	for s in [-0.31, 0.31]: add.call(Vector3(0.045, 0.07, 2.0), Vector3(s, 0.26, 0), oak)
+	for s in [-0.29, 0.29]: for k in [-0.8, 0.8]: add.call(Vector3(0.05, 0.4, 0.06), Vector3(s, 0.08, k), oak)
+	for i in 18: add.call(Vector3(0.6, 0.018, 0.085), Vector3(0, 0.295, -0.93 + i * 0.1095), oak)
+	for i in 3: add.call(Vector3(0.56, 0.05, 0.62), Vector3(0, 0.33, -0.64 + i * 0.635), cloth)
+	add.call(Vector3(0.42, 0.07, 0.24), Vector3(0, 0.385, -0.82), room.flat(Color(0.15, 0.4, 0.5), 0.95), 0.12)
+	room._solid(l, Vector3(0.68, 0.34, 2.0), Vector3(0, 0.17, 0))
+	var s: Node3D = room._seat(at(x, z, 0.355) + Vector3(0, 0, 0.35), 180.0)
+	s.set_meta("pose", "lie")
 
 const FLAME := """shader_type spatial;
 render_mode unshaded, blend_add, cull_disabled, depth_draw_never, shadows_disabled, fog_disabled;
@@ -766,7 +900,8 @@ void fragment() {
 }"""
 
 # ponytail: flames from a shader and Godot's own sparks. Effekseer takes the sparks over when the effects are made.
-func _fire(p: Vector3) -> void:
+## `s` makes it smaller than a campfire.
+func _fire(p: Vector3, s := 1.0) -> void:
 	var n := NoiseTexture2D.new()
 	n.seamless = true
 	n.width = 256
@@ -786,8 +921,8 @@ func _fire(p: Vector3) -> void:
 		m.set_shader_parameter("noise", n)
 		m.set_shader_parameter("seed", i * 0.37)
 		mi.material_override = m
-		mi.scale = Vector3(rnd(0.5, 0.75), [1.25, 0.9, 0.8, 0.7, 1.0][i], 1)
-		mi.position = p + Vector3([0.0, -0.14, 0.15, 0.04, -0.03][i], 0.1, [0.0, 0.1, 0.06, -0.14, 0.05][i])
+		mi.scale = Vector3(rnd(0.5, 0.75), [1.25, 0.9, 0.8, 0.7, 1.0][i], 1) * s
+		mi.position = p + Vector3([0.0, -0.14, 0.15, 0.04, -0.03][i], 0.1, [0.0, 0.1, 0.06, -0.14, 0.05][i]) * s
 		add_child(mi)
 	_flicker = OmniLight3D.new()
 	_flicker.light_color = Color(1.0, 0.5, 0.18)
@@ -799,32 +934,31 @@ func _fire(p: Vector3) -> void:
 	_flicker.position = p + Vector3.UP * 0.75
 	add_child(_flicker)
 	Sound.loop(_flicker, "fire", -6.0, 3.0)
-	Sound.loop(self, "wind", -26.0, 40.0)
 	var bark: Material = room.flat(Color(0.05, 0.035, 0.028), 0.95)
 	for i in 6:
 		var a := TAU * i / 6.0 + 0.2
-		_pole(p + Vector3(sin(a) * 0.36, 0.04, cos(a) * 0.36), p + Vector3(sin(a + 2.8) * 0.05, 0.42, cos(a + 2.8) * 0.05), 0.045, bark)
+		_pole(p + Vector3(sin(a) * 0.36, 0.04, cos(a) * 0.36) * s, p + Vector3(sin(a + 2.8) * 0.05, 0.42, cos(a + 2.8) * 0.05) * s, 0.045 * s, bark)
 	var embers: Material = room.flat(Color(1.0, 0.25, 0.04), 0.9, 0.0, 4.0)
 	for i in 26:
 		var b := MeshInstance3D.new()
 		b.mesh = BoxMesh.new()
 		b.mesh.size = Vector3(rnd(0.03, 0.08), 0.03, rnd(0.03, 0.06))
 		b.material_override = embers if i % 2 else bark
-		b.position = p + Vector3(rnd(-0.28, 0.28), 0.08, rnd(-0.28, 0.28))
+		b.position = p + Vector3(rnd(-0.28, 0.28), 0.08, rnd(-0.28, 0.28)) * s
 		b.rotation = Vector3(rnd(0, 1), rnd(0, 6), 0)
 		add_child(b)
-	var s := GPUParticles3D.new()
-	s.amount = 36
-	s.lifetime = 3.2
-	s.position = p + Vector3.UP * 0.5
+	var up := GPUParticles3D.new()
+	up.amount = 36
+	up.lifetime = 3.2 * s * s
+	up.position = p + Vector3.UP * 0.5 * s
 	var pm := ParticleProcessMaterial.new()
 	pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
-	pm.emission_sphere_radius = 0.22
+	pm.emission_sphere_radius = 0.22 * s
 	pm.direction = Vector3.UP
 	pm.spread = 14.0
-	pm.initial_velocity_min = 0.8
-	pm.initial_velocity_max = 2.2
-	pm.gravity = Vector3(0.1, 0.35, 0)
+	pm.initial_velocity_min = 0.8 * s
+	pm.initial_velocity_max = 2.2 * s
+	pm.gravity = Vector3(0.1 if s == 1.0 else 0.0, 0.35, 0)
 	pm.turbulence_enabled = true
 	pm.turbulence_noise_strength = 0.35
 	pm.turbulence_noise_scale = 2.0
@@ -835,15 +969,15 @@ func _fire(p: Vector3) -> void:
 	fade.add_point(Vector2(1, 0))
 	pm.scale_curve = CurveTexture.new()
 	pm.scale_curve.curve = fade
-	s.process_material = pm
-	s.draw_pass_1 = QuadMesh.new()
-	s.draw_pass_1.size = Vector2(0.011, 0.011)
+	up.process_material = pm
+	up.draw_pass_1 = QuadMesh.new()
+	up.draw_pass_1.size = Vector2(0.011, 0.011)
 	var glow := StandardMaterial3D.new()
 	glow.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	glow.albedo_color = Color(6.0, 2.2, 0.5)
 	glow.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
-	s.draw_pass_1.material = glow
-	add_child(s)
+	up.draw_pass_1.material = glow
+	add_child(up)
 
 func _lantern(x: float, z: float, up := 0.0) -> void:
 	prop("wooden_lantern_01", x, z, rnd(0, 360), 0.8, up, false)
@@ -913,6 +1047,7 @@ func _camp() -> void:
 	plants("fern_02", spread(160, 5.5, 24.0, 0.7, free), Vector2(0.8, 1.7), 0.0, 30.0)
 	plants("shrub_03", spread(60, 6.5, 24.0, 1.0, free), Vector2(0.8, 1.6), 0.0, 30.0)
 	grass(22.0, 14.0, Vector2(0.08, 0.2), Color(0.2, 0.24, 0.12), Color(0.45, 0.5, 0.26), func(x, z): return smoothstep(4.0, 7.0, Vector2(x, z).length()) * smoothstep(0.8, 1.6, _path(x, z, line)))
+	Sound.loop(self, "wind", -26.0, 40.0)
 	prop("stone_fire_pit", 0, 0, 0, 1.0, -0.06)
 	_fire(at(0, 0, 0.02))
 	for a in [125.0, 235.0]:     # two logs and two stumps around the fire; the path comes in between
@@ -945,8 +1080,9 @@ func _physics_process(_delta: float) -> void:
 func _process(delta: float) -> void:
 	_t += delta
 	var c := get_viewport().get_camera_3d()
-	if c and c != _seen_by:
+	if _water: _water.set_shader_parameter("clock", _t)
+	if _terrain and c and c != _seen_by:
 		_seen_by = c
 		_terrain.set_camera(c)
 		_terrain.set_clipmap_target(c)
-	if _flicker: _flicker.light_energy = 3.4 + 0.5 * sin(_t * 9.0) * sin(_t * 3.7) + 0.35 * sin(_t * 23.0) * sin(_t * 5.1)
+	if _flicker: _flicker.light_energy = _glow * (1.0 + 0.15 * sin(_t * 9.0) * sin(_t * 3.7) + 0.1 * sin(_t * 23.0) * sin(_t * 5.1))

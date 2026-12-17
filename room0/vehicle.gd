@@ -9,6 +9,7 @@ var speed := 0.0                 # metres a second, forward
 var turning := 0.0               # radians a second, to the left
 var home: Transform3D
 var grips := {}                  # "L" and "R": what the driver's hands hold
+var _head := 0.0                 # the way it points, without the tilt
 var _wish := Vector2.ZERO
 var _pushed := false             # drive() was called since the last tick
 var _put := false                # so was put()
@@ -17,6 +18,7 @@ var _alone := 0.0
 var _hull: PhysicsShapeQueryParameters3D
 var _oars: Array[Node3D] = []
 var _stroke := [0.0, 0.0]
+var _away := 1.28
 var _wheels: Array[Node3D] = []  # front left, front right, rear left, rear right
 var _wheel: Node3D               # the one you steer with
 var _dust: GPUParticles3D
@@ -35,8 +37,10 @@ static func make(kind: String, world_, at: Vector3, turn: float) -> Vehicle:
 	v.rotation_degrees.y = turn
 	world_.add_child(v)
 	v.home = v.global_transform
+	v._head = v.rotation.y
 	if kind == "boat": v._boat()
 	else: v._buggy()
+	v.seats[0].set_meta("grips", v.grips)
 	return v
 
 func still() -> bool:
@@ -54,7 +58,10 @@ func put(t: Transform3D) -> void:
 	to.y = 0.0
 	var dt := get_physics_process_delta_time()
 	speed = lerpf(speed, to.dot(ahead) / dt, 0.2)
-	turning = lerpf(turning, angle_difference(global_rotation.y, atan2(-ahead.x, -ahead.z)) / dt, 0.2)
+	turning = lerpf(turning, angle_difference(_head, atan2(-ahead.x, -ahead.z)) / dt, 0.2)
+	if to.length() > 3.0:       # set down somewhere else, not driven there
+		speed = 0.0
+		turning = 0.0
 	_wish = Vector2(clampf(-turning * 2.0, -1, 1), clampf(speed, -1, 1))
 	_settle(t.origin, atan2(-ahead.x, -ahead.z), dt)
 	_put = true
@@ -110,23 +117,24 @@ func _go(delta: float) -> void:
 		speed = clampf(speed, -4.0, 13.0)
 		# the faster it goes, the less the wheels turn
 		turning = lerpf(turning, -_wish.x * speed * 0.42 / (1.0 + absf(speed) * 0.14), 1.0 - exp(-6.0 * delta))
-	if still(): return _settle(global_position, global_rotation.y, delta)
-	var turn := global_rotation.y + turning * delta
+	if still(): return _settle(global_position, _head, delta)
+	var turn := _head + turning * delta
 	var to := global_position + Basis(Vector3.UP, turn) * Vector3.FORWARD * speed * delta
 	if _fits(to, turn): _settle(to, turn, delta)
 	elif _fits(global_position, turn):       # nose against something: turn away from it
 		speed *= -0.2
 		_settle(global_position, turn, delta)
-	elif not _fits(global_position, global_rotation.y): _settle(to, turn, delta)   # it was put in here: let it out
+	elif not _fits(global_position, _head) and (world.inside(to) or to.length() < global_position.length()): _settle(to, turn, delta)   # it was put in here: let it out
 	else:
 		speed *= -0.2
 		turning = 0.0
-		_settle(global_position, global_rotation.y, delta)
+		_settle(global_position, _head, delta)
 
 func _fits(at: Vector3, turn: float) -> bool:
 	if not world.inside(at): return false
 	var b := Basis(Vector3.UP, turn)
-	return _free(Transform3D(b, at + Vector3.UP * (0.35 if id == "boat" else 1.0)), Vector3(1.5, 0.6, 4.2) if id == "boat" else Vector3(1.9, 0.7, 3.4))
+	at.y = 0.35 if id == "boat" else at.y + 1.0       # a wave does not lift it over a rock
+	return _free(Transform3D(b, at), Vector3(1.5, 0.6, 4.2) if id == "boat" else Vector3(1.9, 0.7, 3.4))
 
 func _free(t: Transform3D, size: Vector3) -> bool:
 	if _hull == null:
@@ -141,6 +149,7 @@ func _free(t: Transform3D, size: Vector3) -> bool:
 
 ## Puts it on the water or the sand at that spot, tilted the way it lies there.
 func _settle(at: Vector3, turn: float, delta: float) -> void:
+	_head = turn
 	var b := Basis(Vector3.UP, turn)
 	var long := 1.5 if id == "boat" else 1.25
 	var wide := 0.6 if id == "boat" else 0.85
@@ -154,6 +163,7 @@ func _settle(at: Vector3, turn: float, delta: float) -> void:
 	var y := (fl + fr + rl + rr) / 4.0
 	var on := true
 	if id == "buggy":     # over the crest of a dune it flies
+		y = maxf(y, world.ground(at.x, at.z) - 0.12)      # a sharp crest lifts its belly
 		_fall -= 9.8 * delta
 		var up := global_position.y + _fall * delta
 		on = up <= y + 0.02
@@ -291,7 +301,7 @@ func _boat() -> void:
 		_tube([Vector3(-0.62 * s, 0, 0), Vector3(1.55 * s, 0, 0)], 0.02, oak, oar)
 		_box(Vector3(0.5, 0.15, 0.014), Vector3(1.75 * s, 0, 0), oak, oar)
 		var grip := Node3D.new()
-		grip.position = Vector3(-0.54 * s, 0, 0)
+		grip.transform = Transform3D(Basis(Vector3(0, 0, 1), Vector3(0, -1, 0), Vector3(1, 0, 0)), Vector3(-0.54 * s, 0.035, -0.08))      # palm down, fingers round it
 		oar.add_child(grip)
 		_oars.append(oar)
 		grips["R" if s < 0 else "L"] = grip          # the rower looks the other way
@@ -309,21 +319,29 @@ func _row(delta: float) -> void:
 		var a: float = _stroke[i]
 		if absf(pull) > 0.1 and sin(before) < 0.0 and sin(a) >= 0.0: Sound.play(_oars[i].get_child(1), "splash", -14.0)
 		var deep := sin(a)
-		_oars[i].rotation = Vector3(0, s * cos(a) * 0.5, s * (-0.16 - 0.13 * deep) )
+		var away := 0.0 if seats[0].has_meta("user") else 1.28       # nobody rows: they lie along the boat
+		_away = move_toward(_away, away, delta * 0.8)
+		_oars[i].rotation = Vector3(0, s * lerpf(cos(a) * 0.5, -1.0, _away / 1.28) * (1.0 + 0.28 * _away / 1.28), s * lerpf(-0.16 - 0.13 * deep, 0.0, _away / 1.28))
 		(_oars[i].get_child(1) as Node3D).rotation.x = lerpf(1.2, 0.0, smoothstep(-0.3, 0.2, deep))
 
 # ---- the buggy. y = 0 is the sand
 
 func _buggy() -> void:
-	var paint: StandardMaterial3D = world.room.flat(Color(0.83, 0.3, 0.05), 0.35, 0.0)
+	var paint: StandardMaterial3D = world.room.flat(Color(0.78, 0.2, 0.03), 0.48)
 	paint.clearcoat_enabled = true
-	paint.clearcoat = 0.8
+	paint.clearcoat = 0.25
 	paint.cull_mode = BaseMaterial3D.CULL_DISABLED
 	var steel: Material = world.room.flat(Color(0.05, 0.052, 0.056), 0.45, 0.6)
 	var black: Material = world.room.flat(Color(0.028, 0.028, 0.03), 0.85)
 	var alu: Material = world.room.flat(Color(0.6, 0.61, 0.63), 0.35, 0.9)
-	var leather: StandardMaterial3D = world.room.flat(Color(0.07, 0.06, 0.052), 0.65)
-	_box(Vector3(1.16, 0.05, 1.9), Vector3(0, 0.36, 0.0), steel)
+	var leather: Material = world.room.flat(Color(0.07, 0.06, 0.052), 0.65)
+	# a tub between the wheels, deep enough for legs
+	var tub: StandardMaterial3D = steel.duplicate()
+	tub.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_box(Vector3(1.14, 0.03, 1.2), Vector3(0, 0.19, -0.1), steel)
+	for s in [-1.0, 1.0]: _quad([Vector3(s * 0.62, 0.41, -0.8), Vector3(s * 0.69, 0.41, 0.7), Vector3(s * 0.57, 0.18, 0.5), Vector3(s * 0.57, 0.18, -0.7)], tub)
+	_panel([[0.57, 0.18, -0.7], [0.55, 0.41, -0.95]], tub)
+	_panel([[0.57, 0.18, 0.5], [0.6, 0.41, 0.8]], tub)
 	# the frame, the same on both sides, and what joins them
 	for s in [-1.0, 1.0]:
 		_tube([Vector3(s * 0.32, 0.42, -1.72), Vector3(s * 0.6, 0.4, -0.75), Vector3(s * 0.66, 0.4, 0.75), Vector3(s * 0.42, 0.5, 1.55)], 0.026, steel)
@@ -368,14 +386,14 @@ func _buggy() -> void:
 	_tube([Vector3(-0.29, 0.86, -0.36), Vector3(-0.29, 0.72, -0.62)], 0.016, steel)
 	for s in [-1.0, 1.0]:
 		var g := Node3D.new()
-		g.position = Vector3(s * 0.15, 0.0, 0)
+		g.transform = Transform3D(Basis(Vector3(0, -1, 0), Vector3(-s, 0, 0), Vector3(0, 0, -s)), Vector3(s * 0.185, 0.085, 0))
 		turn.add_child(g)
 		grips["L" if s < 0 else "R"] = g
 		var x: float = s * 0.29
-		for e in [[Vector3(0.46, 0.12, 0.48), Vector3(x, 0.47, 0.12), 0.1], [Vector3(0.44, 0.62, 0.11), Vector3(x, 0.8, 0.42), -0.2], [Vector3(0.26, 0.17, 0.09), Vector3(x, 1.2, 0.5), -0.2],
-				[Vector3(0.07, 0.16, 0.44), Vector3(x - 0.22, 0.53, 0.14), 0.1], [Vector3(0.07, 0.16, 0.44), Vector3(x + 0.22, 0.53, 0.14), 0.1]]:
+		for e in [[Vector3(0.46, 0.12, 0.48), Vector3(x, 0.53, 0.12), 0.1], [Vector3(0.44, 0.62, 0.11), Vector3(x, 0.86, 0.42), -0.2], [Vector3(0.26, 0.17, 0.09), Vector3(x, 1.26, 0.5), -0.2],
+				[Vector3(0.07, 0.16, 0.44), Vector3(x - 0.22, 0.59, 0.14), 0.1], [Vector3(0.07, 0.16, 0.44), Vector3(x + 0.22, 0.59, 0.14), 0.1]]:
 			_part(_soft(e[0]), leather, e[1]).rotation.x = e[2]
-		_seat(Vector3(x, 0.09, 0.16), 180.0)
+		_seat(Vector3(x, 0.19, 0.16), 180.0)
 	# engine behind, with its exhaust
 	_box(Vector3(0.5, 0.34, 0.5), Vector3(0, 0.62, 1.12), alu)
 	for i in 6: _box(Vector3(0.56, 0.012, 0.42), Vector3(0, 0.52 + i * 0.045, 1.12), steel)
@@ -444,8 +462,8 @@ func _buggy() -> void:
 	pm.scale_curve = CurveTexture.new()
 	pm.scale_curve.curve = grow
 	var fade := Gradient.new()
-	fade.set_color(0, Color(0.8, 0.62, 0.42, 0.3))
-	fade.set_color(1, Color(0.8, 0.62, 0.42, 0.0))
+	fade.set_color(0, Color(0.66, 0.46, 0.28, 0.24))
+	fade.set_color(1, Color(0.66, 0.46, 0.28, 0.0))
 	pm.color_ramp = GradientTexture1D.new()
 	pm.color_ramp.gradient = fade
 	_dust.process_material = pm
@@ -504,7 +522,7 @@ func _roll(delta: float) -> void:
 		var r := 0.36 if i < 2 else 0.42
 		_wheels[i].get_child(0).rotation.x -= speed * delta / r
 		if i < 2: _wheels[i].rotation.y = lerpf(_wheels[i].rotation.y, -_wish.x * 0.45, 1.0 - exp(-8.0 * delta))
-	_wheel.get_child(0).rotation.y = _wheels[0].rotation.y * 3.0
+	_wheel.get_child(0).rotation.y = _wheels[0].rotation.y * 1.6
 	_dust.emitting = absf(speed) > 2.0 and _fall == 0.0
 	_dust.amount_ratio = clampf(absf(speed) / 10.0, 0.1, 1.0)
 	var on := seats[0].has_meta("user")

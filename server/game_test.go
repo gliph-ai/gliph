@@ -458,6 +458,37 @@ func TestGameThingsMoveUnheardByTheRemoved(t *testing.T) {
 	}
 }
 
+func TestGameHasEveryPlaceOfTheRoom(t *testing.T) {
+	for _, p := range roomIDs {
+		if _, ok := gameMaps[p]; !ok {
+			t.Errorf("the game has no %s", p)
+		}
+	}
+	if len(gameMaps) != len(roomIDs) {
+		t.Errorf("%d places in the game, %d in the room", len(gameMaps), len(roomIDs))
+	}
+}
+
+func TestGameOnlyTheDriverMovesTheBoat(t *testing.T) {
+	s, cid, dc, rc, _, _ := gamePair(t)
+	for _, c := range []*Conn{dc, rc} {
+		gameDo(t, s, c, "game.join", cid, map[string]any{"place": "sea"})
+	}
+	gameDo(t, s, dc, "game.claim", cid, map[string]any{"id": "chair_2", "hold": true, "body": body(0, true)})
+	gameDo(t, s, dc, "game.claim", cid, map[string]any{"id": "boat", "body": body(0, false)})
+	drain(rc)
+	gameDo(t, s, rc, "game.claim", cid, map[string]any{"id": "boat", "body": body(5, false)})
+	if len(gameFrames(t, rc, "game.refused")) != 1 || s.gamePlaces[gameKey(cid, "sea")].things["boat"].Owner != s.gameSeats[dc].session {
+		t.Fatal("a passenger took the boat")
+	}
+	drain(rc)
+	gameDo(t, s, dc, "game.claim", cid, map[string]any{"id": "chair_2", "body": body(0, true)})
+	boat := s.gamePlaces[gameKey(cid, "sea")].things["boat"]
+	if e := gameFrames(t, rc, "game.event"); len(e) != 2 || boat.Owner != "" || !boat.S.Rest {
+		t.Fatalf("the boat still belongs to someone who got out: %v", e)
+	}
+}
+
 func TestSendToAConnectionThatCloses(t *testing.T) {
 	c := &Conn{out: make(chan Frame, 1)}
 	go c.close()

@@ -232,6 +232,7 @@ func _climb() -> void:
 
 ## Desk chairs roll back to let you in, and up to the desk once you sit. Returns where the chair ends up.
 func _roll(out: bool) -> Vector3:
+	if seat.has_meta("vehicle"): return seat.global_position
 	var to: Vector3 = seat.get_meta("home")
 	if out and seat.has_meta("desk"): to -= seat.global_basis.z * 0.55
 	var t := seat.create_tween().set_trans(Tween.TRANS_SINE).set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)

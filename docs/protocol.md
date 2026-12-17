@@ -452,7 +452,7 @@ order.
 |---|---|---|
 | `game.join` | `{"channel","place","s":pose,"carry":id}` | `place` is one of the sub-rooms named under Chat in the room, each with its own people and things; answered with `game.state`. A socket is in one place at a time, joining another leaves the first. `carry` is what the sender holds there and takes along |
 | `game.send` | `{"channel","s":pose,"things":[{"id","claim","s":body}]}` | about 15 a second while something changes, and one every 2 s regardless. `things` are the ones the sender owns, carried ones too. An update with another `claim` than the record's is ignored |
-| `game.claim` | `{"channel","id","hold","steal","ref","body":body}` | this thing is mine now. `hold` true: picked up, or sat on. False: let go, kicked or bumped. `steal` takes a ball or a vase out of the hands of someone within 2.5 m |
+| `game.claim` | `{"channel","id","hold","steal","ref","body":body}` | this thing is mine now. `hold` true: picked up, or sat on. False: let go, kicked or bumped. `steal` takes a ball or a vase out of the hands of someone within 2.5 m. A vehicle (`boat`, `buggy`) is claimed only by the person who holds its first seat |
 | `game.rtc` | `{"channel","to":session,"kind","payload"}` | voice signalling, opaque like p2p. Passed on as `{"channel","from":session,"kind","payload"}` when both are in the voice of the same place, otherwise dropped |
 | `game.sync` | `{"channel","ref"}` | answered with `game.state`, carrying the same `ref`: the sender's last claim by then |
 | `game.leave` | `{"channel"}` | |

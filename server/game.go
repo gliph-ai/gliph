@@ -50,10 +50,21 @@ type gameMap struct {
 // names them. A new one goes here first.
 var gameMaps = map[string]gameMap{
 	"office": {gameChairs(6, "ball", "vase_1", "vase_2", "vase_3"), [3]float64{6, 3.1, 4.5}, true},
-	"garden": {gameChairs(8, "ball"), [3]float64{40, 20, 40}, true},
-	"beach":  {gameChairs(4, "ball"), [3]float64{40, 20, 40}, false},
+	"garden": {gameChairs(10, "ball"), [3]float64{40, 20, 40}, true},
+	"beach":  {gameChairs(6, "ball"), [3]float64{40, 20, 40}, false},
 	"camp":   {gameChairs(6, "ball"), [3]float64{40, 20, 40}, false},
+
+	"kitchen":  {gameChairs(4), [3]float64{7, 3.5, 7}, false},
+	"lounge":   {gameChairs(10), [3]float64{8, 3.5, 8}, false},
+	"sea":      {gameChairs(5, "boat"), [3]float64{70, 20, 70}, false},
+	"dunes":    {gameChairs(4, "ball", "buggy"), [3]float64{70, 30, 70}, false},
+	"space":    {gameChairs(6, "ball"), [3]float64{10, 6, 10}, false},
+	"terminal": {gameChairs(4, "ball"), [3]float64{30, 20, 30}, true},
 }
+
+// gameDrives is the seat that drives each vehicle: the boat and the buggy move
+// for whoever sits there, and for nobody else.
+var gameDrives = map[string]string{"boat": "chair_2", "buggy": "chair_2"}
 
 func gameChairs(n int, things ...string) []string {
 	for i := range n {
@@ -480,6 +491,7 @@ func (s *Server) gameClaim(g *gameSeat, p *gamePlace, d *gameMsg) {
 		return
 	}
 	no := t != nil && (t.Place != "" || t.Holder != "" && t.Holder != g.session && !(d.Steal && d.Hold && gameLoose(d.ID) && p.close(g, t.Holder)))
+	no = no || !p.gameDriven(d.ID, g.session)
 	if d.Hold { // two hands and one seat: one thing and one chair each
 		for _, o := range p.things {
 			no = no || o.Holder == g.session && o.ID != d.ID && gameChair(o.ID) == gameChair(d.ID)
@@ -502,6 +514,20 @@ func (s *Server) gameClaim(g *gameSeat, p *gamePlace, d *gameMsg) {
 		t.Holder = g.session
 	}
 	p.event(d.Channel, "thing", map[string]any{"thing": *t, "ref": d.Ref})
+	for id, seat := range gameDrives { // out of the driving seat: the vehicle stops where it is, and is nobody's
+		if v := p.things[id]; seat == d.ID && !d.Hold && v != nil && v.Owner == g.session {
+			v.Owner, v.Claim = "", p.rev+1
+			v.S.V, v.S.W, v.S.Rest = [3]float64{}, [3]float64{}, true
+			p.event(d.Channel, "thing", map[string]any{"thing": *v})
+		}
+	}
+}
+
+// gameDriven says whether a thing may be moved by this person: anything that is
+// not a vehicle, and a vehicle while they sit in its first seat.
+func (p *gamePlace) gameDriven(id, session string) bool {
+	seat, ok := gameDrives[id]
+	return !ok || p.things[seat] != nil && p.things[seat].Holder == session
 }
 
 // close says whether someone is within reach of another person.
@@ -534,7 +560,7 @@ func (s *Server) gameSend(g *gameSeat, p *gamePlace, d *gameMsg) {
 	seen := map[string]bool{} // once each: every settled one is an event for everybody
 	for _, u := range d.Things {
 		t := p.things[u.ID]
-		if seen[u.ID] || t == nil || t.Owner != g.session || t.Claim != u.Claim { // lost it while this was on its way
+		if seen[u.ID] || t == nil || t.Owner != g.session || t.Claim != u.Claim || !p.gameDriven(u.ID, g.session) { // lost it while this was on its way
 			continue
 		}
 		seen[u.ID] = true

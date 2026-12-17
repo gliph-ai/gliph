@@ -15,14 +15,18 @@ MOVES = ["static/%s_idle_breathe_01", "static/%s_idle_look_around_01", "static/%
 PROPS = """modern_arm_chair_01 sofa_02 mid_century_lounge_chair modern_coffee_table_01 potted_plant_01 potted_plant_02 potted_plant_04 desk_lamp_arm_01
  steel_frame_shelves_03 book_encyclopedia_set_01 wall_clock football hanging_picture_frame_01 modern_wooden_cabinet ceramic_vase_01
  wooden_picnic_table painted_wooden_bench rock_moss_set_01 rock_moss_set_02 boulder_01 coast_rocks_01 coast_rocks_05 namaqualand_boulder_04
- dead_tree_trunk dead_tree_trunk_02 tree_stump_01 tree_stump_02 stone_fire_pit wooden_lantern_01 wooden_crate_02 outdoor_table_chair_set_01""".split()
+ dead_tree_trunk dead_tree_trunk_02 tree_stump_01 tree_stump_02 stone_fire_pit wooden_lantern_01 wooden_crate_02 outdoor_table_chair_set_01
+ dining_chair_02 round_wooden_table_01 vintage_electric_kettle brass_pot_01 wooden_cutting_board wooden_bowl_01 food_apple_01 bananas
+ croissant jug_01 modern_ceiling_lamp_01 bar_chair_round_01 wine_bottles_01 brass_goblets modern_coffee_table_02 brass_candleholders
+ ocean_buoy lifebuoy wooden_barrels_01 namaqualand_boulder_02 metal_jerrycan moon_rock_01 moon_rock_03 moon_rock_05""".split()
 # name: how many of its leaves to keep. The ones that stay grow to fill the gaps
 PLANTS = {"fir_sapling_medium": 0.3, "fir_sapling": 0.35, "tree_small_02": 0.15, "island_tree_01": 0.2, "jacaranda_tree": 0.22,
-          "shrub_03": 1.0, "fern_02": 1.0, "dandelion_01": 1.0, "periwinkle_plant": 1.0}
-GROUND = ["leafy_grass", "gravel_ground_01", "forest_leaves_02", "forrest_ground_01", "park_dirt", "sand_03", "damp_beach_sand_02", "rocky_terrain_02"]
-SKIES = ["meadow_2", "umhlanga_sunrise", "rogland_clear_night"]
+          "shrub_03": 1.0, "fern_02": 1.0, "dandelion_01": 1.0, "periwinkle_plant": 1.0, "wild_rooibos_bush": 0.6, "quiver_tree_02": 1.0}
+GROUND = ["leafy_grass", "gravel_ground_01", "forest_leaves_02", "forrest_ground_01", "park_dirt", "sand_03", "damp_beach_sand_02", "rocky_terrain_02", "aerial_beach_01"]
+SKIES = ["meadow_2", "umhlanga_sunrise", "rogland_clear_night", "belfast_sunset_puresky", "lonely_road_afternoon_puresky"]
 TERRAIN = ("https://github.com/TokisanGames/Terrain3D/releases/download/v1.1.0-stable/Terrain3D_v1.1.0-stable.zip", "51b78bc758f5759cbc8eaaab14e5cf4e8661717e265fdd760f5abf945f15b243")
-SURFACES = ["weathered_brown_planks", "oak_veneer_01", "white_plaster_02", "grey_plaster", "herringbone_parquet"]
+SURFACES = ["weathered_brown_planks", "oak_veneer_01", "white_plaster_02", "grey_plaster", "herringbone_parquet",
+            "floor_tiles_06", "long_white_tiles", "mixed_brick_wall", "dark_wooden_planks", "metal_plate_02", "blue_metal_plate"]
 
 
 def api(url):

@@ -347,6 +347,7 @@ func _home(n: Node3D) -> void:
 		room.loose.erase(n)
 		return n.queue_free()
 	if n.has_meta("away"): return _away(n, false)
+	if n is Vehicle: return n.put(n.home)      # nobody has driven it yet
 	if n is RigidBody3D: _track(n, n.get_meta("home"), Quaternion())
 
 func _follow(n: Node3D, s: Dictionary) -> void:

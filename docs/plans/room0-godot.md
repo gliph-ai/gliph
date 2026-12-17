@@ -288,6 +288,27 @@ because there are no Effekseer effects for them yet. Sea, wind and fire are hear
 made from noise like the other sounds. Still to come: recordings, the open sea, the dunes, and something to do in each place
 besides football.
 
+### 2026-12-18: everything the browser room has
+
+The game now has all ten places of the browser room: office, kitchen, lounge,
+garden, campfire, beach, open sea, dunes, space deck and terminal
+(`room0/indoors.gd`, `room0/worlds.gd`). The office has doors to the garden, the
+beach, the kitchen, the lounge and the terminal; the others hang off those.
+
+- **Boat and buggy** (`room0/vehicle.gd`). The first seat drives, the others ride
+  along. The server gives a vehicle only to the person in its first seat.
+- **Also ported:** the garden fountain, the tree to climb, the beach loungers, the
+  lounge TV (opens in the browser), the sketch board on the office wall, emotes,
+  jumping, the choice of character, voice, voice notes, whiteboards and chat.
+- **The terminal shows the channel.** Its panels carry the last lines said.
+- The office light follows the clock of the computer.
+- M5 Max at 1080p, ten people: 120 frames a second in each of the six new places.
+
+Still different from the browser room: people in the game and people in the
+browser do not see each other. They share the chat, the boards, the voice notes
+and the strip. A signed download of the game does not exist yet, so `/room0`
+opens the game only after `bin/room0 --install`.
+
 ## Proposed, not decided
 
 - Loose items move freely; desks, chairs and boards return to their place when

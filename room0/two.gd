@@ -290,4 +290,28 @@ func _run() -> void:
 	check(t >= 0.0, "and the ball is back in the office")
 	t = await until(func(): return not on.net.things.has("office.ball"), 5.0)
 	check(t >= 0.0, "and gone from the garden")
+	# the boat: one rows, the other rides along
+	for r in [c, on]:
+		for to in (["beach", "sea"] if r.here == "office" else ["office", "beach", "sea"]): await r.go(to)
+	t = await until(func(): return c.net.others.size() == 1 and on.net.others.size() == 1, 10.0)
+	check(t >= 0.0, "two people at sea")
+	var boat: Vehicle = c.rides()
+	var theirs: Vehicle = on.rides()
+	var quay := boat.global_position
+	for pair in [[c, boat.seats[0]], [on, theirs.seats[1]]]:
+		pair[0].me.sit_now(pair[1])
+		pair[0].me.sat.emit(pair[1])
+	t = await until(func(): return boat.get_meta("owner") == c.net.you and seen(c, on) and seen(c, on).seat == boat.seats[1], 5.0)
+	check(t >= 0.0, "the rower has the boat, and sees the other in it")
+	for i in 240:
+		boat.drive(Vector2(0, 1), 0.016)
+		await physics_frame
+	await wait(1.0)
+	check(quay.distance_to(boat.global_position) > 3.0 and boat.global_position.distance_to(theirs.global_position) < 1.0,
+		"the boat is in the same place for both (%.1f m rowed, %.2f m apart)" % [quay.distance_to(boat.global_position), boat.global_position.distance_to(theirs.global_position)])
+	check(on.me.global_position.distance_to(theirs.seats[1].global_position) < 0.4, "and the passenger rides along")
+	on.me.sit_now(theirs.seats[0])
+	on.me.sat.emit(theirs.seats[0])
+	await wait(1.5)
+	check(boat.get_meta("owner") == c.net.you and on.me.seat != theirs.seats[0], "nobody takes the oars from the rower")
 	quit(1 if failed else 0)
