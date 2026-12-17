@@ -79,6 +79,12 @@ type Server struct {
 	// can say how long it has been running. Cleared when the last seat goes.
 	roomSince map[string]string
 
+	// The Godot room0's relay: who is where and who runs which object, in
+	// memory only. See game.go.
+	gameMu     sync.Mutex
+	gameSeats  map[*Conn]*gameSeat
+	gamePlaces map[string]*gamePlace
+
 	// Channels whose member lists owe their online members a refresh, flushed
 	// together after presenceDelay. See presence.go.
 	presMu    sync.Mutex
@@ -120,6 +126,8 @@ func NewServer(st *Store, name string) *Server {
 		blobCalls:  map[string]chan blobReply{},
 		roomJoined: map[*Conn]map[string]*roomSeat{},
 		roomSince:  map[string]string{},
+		gameSeats:  map[*Conn]*gameSeat{},
+		gamePlaces: map[string]*gamePlace{},
 		Name:       name, UploadMax: 1 << 30, UploadTTL: 7 * 24 * time.Hour, Limits: NewLimits(),
 		Mail: noMail{}}
 	registerBuiltins(s.Reg)
@@ -204,6 +212,7 @@ func (s *Server) removeConn(c *Conn) {
 	}
 	// A closed socket is a walk out of any 3D room it was standing in.
 	s.roomDisconnect(c)
+	s.gameDisconnect(c)
 	if last {
 		s.pushPresence(c.user.ID)
 		// The last socket closing is the moment the absence starts, and the
@@ -510,6 +519,10 @@ func (s *Server) handleFrame(c *Conn, raw []byte) {
 		}
 		// room.* (the 3D room relay) lives in room.go
 		if s.handleRoomFrame(c, f.T, f.D) {
+			return
+		}
+		// game.* (the Godot room0) lives in game.go
+		if s.handleGameFrame(c, f.T, f.D) {
 			return
 		}
 		c.Send(Frame{T: "error", D: map[string]any{"code": "unknown_type", "message": "unknown frame: " + f.T}})

@@ -3,10 +3,16 @@ class_name Person extends CharacterBody3D
 
 const LOOPS := ["idle_breathe_01", "idle_look_around_01", "walk_neutral_01", "run_neutral_01", "sit_chair_idle_neutral_01",
 	"sit_table_idle_neutral_01", "gestic_talk_neutral_01", "gestic_talk_relaxed_01", "dancing_cool"]
+const GESTURES := ["wave_01", "cheer_01", "dancing_cool"]
 const ONCE := ["sit_down_chair_01", "sit_stand_up_chair_01", "wave_01", "cheer_01"]
 static var _libs := {}
 static var _curves := {}
 static var _speeds := {}
+
+signal took(body: RigidBody3D)
+signal let_go(body: RigidBody3D)
+signal sat(chair: Node3D)
+signal stood(chair: Node3D)
 
 var who := "Male_Adult_08"
 var label := ""
@@ -18,6 +24,11 @@ var held: RigidBody3D
 var talking := false
 var typing_until := 0.0
 var always_typing := false
+var last_gesture := ""
+var gestures := 0               # how many so far, so the same one twice still shows
+var remote := false             # moved by someone else's game: follows seen_at instead of wish
+var seen_at := Vector3.ZERO
+var seen_turn := 0.0
 var hands: Hands
 var skeleton: Skeleton3D
 var _ap: AnimationPlayer
@@ -126,6 +137,8 @@ func play(n: String, blend := 0.3) -> void:
 func gesture(n: String) -> void:
 	if state == "stand":
 		state = "gesture"
+		last_gesture = n
+		gestures += 1
 		play(n)
 
 func sit(chair: Node3D) -> void:
@@ -139,12 +152,13 @@ func sit(chair: Node3D) -> void:
 	# the movement ends half a metre behind where it starts: begin in front of the chair
 	_from = out - chair.global_basis * Vector3(0, 0, _curve("sit_down_chair_01", 1.0).z)
 	_from.y = 0.0
+	sat.emit(chair)
 
 ## Desk chairs roll back to let you in, and up to the desk once you sit. Returns where the chair ends up.
 func _roll(out: bool) -> Vector3:
 	var to: Vector3 = seat.get_meta("home")
 	if out and seat.has_meta("desk"): to -= seat.global_basis.z * 0.55
-	var t := create_tween().set_trans(Tween.TRANS_SINE).set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
+	var t := seat.create_tween().set_trans(Tween.TRANS_SINE).set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
 	t.tween_property(seat, "global_position", to, 0.5 if to.distance_to(seat.global_position) > 0.01 else 0.01)
 	return to
 
@@ -180,15 +194,27 @@ func _seated() -> void:
 func stand() -> void:
 	if state != "seated": return
 	state = "rolling_out"
+	stood.emit(seat)
 	_roll(true)
 	await get_tree().create_timer(0.5 if seat.has_meta("desk") else 0.02, false, true).timeout
+	if state != "rolling_out": return
 	state = "standing_up"
 	_from = global_position
 	play("sit_stand_up_chair_01", 0.3)
 
+## Out of the chair at once: someone else had it first, or this person is gone.
+func leave_seat() -> void:
+	if not seat: return
+	seat.remove_meta("user")
+	_roll(false)
+	seat = null
+	if state != "to_chair": global_position = _from
+	state = "stand"
+	_ap.speed_scale = 1.0
+
 func _finished(n: StringName) -> void:
-	if n == &"sit_down_chair_01": _seated()
-	elif n == &"sit_stand_up_chair_01":
+	if n == &"sit_down_chair_01" and state == "sitting_down": _seated()
+	elif n == &"sit_stand_up_chair_01" and state == "standing_up":
 		seat.remove_meta("user")
 		_roll(false)
 		seat = null
@@ -205,6 +231,22 @@ func grab(body: RigidBody3D) -> void:
 	body.set_meta("holder", self)
 	body.freeze = true
 	body.collision_layer = 0
+	took.emit(body)
+
+## Someone else has it, or it was let go in their game: no throw of our own.
+func lose() -> void:
+	_throw = -1.0
+	if not held: return
+	held.remove_meta("holder")
+	held.collision_layer = 4
+	held = null
+
+func throwing() -> bool:
+	return _throw >= 0.0
+
+## The arm goes back; the ball leaves when their game says so.
+func wind_up() -> void:
+	if held and _throw < 0.0: _throw = 0.0
 
 func throw_held(dir: Vector3) -> void:
 	if held and _throw < 0.0:
@@ -228,7 +270,9 @@ func _release(v: Vector3) -> void:
 	held.remove_meta("holder")
 	held.linear_velocity = v
 	held.angular_velocity = global_basis.x * -v.length() * 1.2
+	var body := held
 	held = null
+	let_go.emit(body)
 
 func _physics_process(delta: float) -> void:
 	match state:
@@ -236,7 +280,9 @@ func _physics_process(delta: float) -> void:
 		"seated", "rolling_out": global_position = Vector3(seat.global_position.x, 0, seat.global_position.z)
 		"sitting_down": global_position = _from + global_basis * _curve("sit_down_chair_01", _ap.current_animation_position / _ap.current_animation_length)
 		"standing_up": global_position = _from + global_basis * _curve("sit_stand_up_chair_01", _ap.current_animation_position / _ap.current_animation_length)
-		"stand", "gesture": _walk(delta)
+		"stand", "gesture":
+			if remote: _be_moved(delta)
+			else: _walk(delta)
 	_use_hands(delta)
 
 func _walk(delta: float) -> void:
@@ -248,13 +294,21 @@ func _walk(delta: float) -> void:
 	if flat.length() > 0.15 and _throw < 0.0:
 		rotation.y = lerp_angle(rotation.y, atan2(flat.x, flat.z), 1.0 - exp(-10.0 * delta))
 	move_and_slide()
-	for i in get_slide_collision_count():   # walking into loose things pushes them
-		var c := get_slide_collision(i)
-		if c.get_collider() is RigidBody3D: c.get_collider().apply_impulse(-c.get_normal() * 0.25, c.get_position() - c.get_collider().global_position)
+	_stride(Vector3(get_real_velocity().x, 0, get_real_velocity().z).length())
+
+func _be_moved(delta: float) -> void:
+	var to := global_position.lerp(seen_at, 1.0 - exp(-25.0 * delta))
+	velocity = velocity.lerp((to - global_position) / delta, 1.0 - exp(-15.0 * delta))
+	global_position = to
+	rotation.y = lerp_angle(rotation.y, seen_turn, 1.0 - exp(-25.0 * delta))
+	var real := Vector2(velocity.x, velocity.z).length()
+	if real > 0.4 and state == "gesture": state = "stand"
+	_stride(real)
+
+func _stride(real: float) -> void:
 	if state == "gesture":
 		_ap.speed_scale = 1.0
 		return
-	var real := Vector3(get_real_velocity().x, 0, get_real_velocity().z).length()
 	_ap.speed_scale = 1.0
 	if real > 2.2:
 		play("run_neutral_01", 0.25)
@@ -297,7 +351,8 @@ func _hold(delta: float) -> void:
 	var at := chest
 	if _throw >= 0.0:   # back over the shoulder, then through
 		_throw += delta / 0.42
-		if state in ["stand", "gesture"]: rotation.y = lerp_angle(rotation.y, atan2(_throw_dir.x, _throw_dir.z), 1.0 - exp(-18.0 * delta))
+		if remote: _throw = minf(_throw, 0.84)
+		elif state in ["stand", "gesture"]: rotation.y = lerp_angle(rotation.y, atan2(_throw_dir.x, _throw_dir.z), 1.0 - exp(-18.0 * delta))
 		at = chest.lerp(Vector3(-0.22, 1.72, -0.06), smoothstep(0.0, 0.5, _throw)).lerp(Vector3(-0.12, 1.62, 0.55), smoothstep(0.55, 0.9, _throw))
 	for s in ["L", "R"]:
 		var side := 1.0 if s == "L" else -1.0

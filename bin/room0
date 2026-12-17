@@ -3,6 +3,8 @@
 #   bin/room0            play
 #   bin/room0 --test     self-check, no window
 #   bin/room0 --bench N  frame time with N people
+#   bin/room0 --two      two windows, two people, a throwaway Gliph server in between
+#   bin/room0 --test-two self-check of that, no window
 set -euo pipefail
 cd "$(dirname "$0")/../room0"
 V=4.8-stable
@@ -25,6 +27,49 @@ if [[ ! -f .godot/imported-done || -n $(find . -maxdepth 1 \( -name '*.gd' -o -n
   echo "Preparing room0. The first time takes several minutes."
   "$GODOT" --headless --import --path . >/dev/null 2>&1
   touch .godot/imported-done
+fi
+# A Gliph server that exists only while we run, with three people in #general.
+server() {
+  dir=$(mktemp -d)
+  trap 'kill $(cat "$dir/pid" 2>/dev/null) 2>/dev/null || true; rm -rf "$dir"' EXIT
+  port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+  url=http://127.0.0.1:$port
+  (cd ../server && go build -o "$dir/gliph" .)
+  up
+  tokens=()
+  for nick in ada bram cleo; do
+    invite=
+    [[ $nick == ada ]] || invite=$("$dir/gliph" -data "$dir/data" -invite 2>/dev/null | grep -oE '[0-9a-f]{16,}' | tail -1)
+    tokens+=("$(curl -fsS "$url/api/register" -d "{\"nick\":\"$nick\",\"email\":\"$nick@example.test\",\"password\":\"$(uuidgen)\",\"invite\":\"$invite\"}" |
+      python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])')")
+  done
+}
+up() {
+  "$dir/gliph" -plaintext -addr "127.0.0.1:$port" -data "$dir/data" >>"$dir/log" 2>&1 &
+  echo $! >"$dir/pid"
+  until curl -fs "$url/healthz" >/dev/null; do
+    kill -0 "$(cat "$dir/pid")" 2>/dev/null || { cat "$dir/log"; exit 1; }
+    sleep 0.1
+  done
+}
+if [[ ${1:-} == --two ]]; then
+  server
+  export ROOM0_URL=$url ROOM0_CHANNEL=general
+  ROOM0_TOKEN=${tokens[0]} "$GODOT" --path . --resolution 1200x675 --position 40,60 &
+  ROOM0_TOKEN=${tokens[1]} "$GODOT" --path . --resolution 1200x675 --position 700,300 &
+  wait %2 %3
+  exit
+fi
+if [[ ${1:-} == --test-two ]]; then
+  server
+  TEST_URL=$url TEST_TOKENS=$(IFS=,; echo "${tokens[*]}") TEST_DIR=$dir "$GODOT" --headless --path . --script two.gd &
+  game=$!
+  while kill -0 $game 2>/dev/null; do   # the test asks for a server restart half way
+    if [[ -f $dir/restart ]]; then rm "$dir/restart"; kill "$(cat "$dir/pid")"; sleep 2; up; fi
+    sleep 0.2
+  done
+  wait $game
+  exit
 fi
 [[ ${1:-} == --test ]] && exec "$GODOT" --headless --path . -- --test
 exec "$GODOT" --path . -- "$@"

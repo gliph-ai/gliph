@@ -423,6 +423,69 @@ Creating one broadcasts `room.event` `{"type":"vnote","op":"new","note":{...}}`
 to the channel, deleting one broadcasts `{"type":"vnote","op":"del","id","room"}`
 — so a wall someone is looking at updates without polling.
 
+## Room in the game
+
+The Godot room0 (`room0/`, `docs/plans/room0-godot.md`) has its own frames, in
+`server/game.go`. They and the browser room's `room.*` do not mix: the two rooms
+do not see each other, and the channel's `room` snapshot and live strip count
+only `room.*`. Metres, y up.
+
+The server simulates nothing. **Whoever touched a thing last runs its physics**
+and streams it; the server decides who that is, and remembers each thing's last
+state in memory while anyone is in the place. All frames for one place are
+settled and queued in one order, so everybody hears the same claims in the same
+order.
+
+### Client -> server
+
+| type | payload | notes |
+|---|---|---|
+| `game.join` | `{"channel","place","s":pose}` | `place` is `office`, the only one built so far; answered with `game.state`. A socket is in one place at a time, joining another leaves the first |
+| `game.send` | `{"channel","s":pose,"things":[{"id","claim","s":body}]}` | about 15 a second while something changes, and one every 2 s regardless. `things` are the ones the sender owns, carried ones too. An update with another `claim` than the record's is ignored |
+| `game.claim` | `{"channel","id","hold","ref","body":body}` | this thing is mine now. `hold` true: picked up, or sat on. False: let go, kicked or bumped |
+| `game.sync` | `{"channel","ref"}` | answered with `game.state`, carrying the same `ref`: the sender's last claim by then |
+| `game.leave` | `{"channel"}` | |
+
+`pose` is `{"p":[x,y,z],"h":heading,"look":int,"typing":bool,"throw":bool,"do":gesture,"n":int}`;
+`look` is -1 until the client has chosen who to be, and `n` counts gestures.
+`body` is `{"p","q":[x,y,z,w],"v","w","rest":bool}`. Both are rebuilt and clamped
+like `room.*`. A thing's `id` is one of the place's own (`gameThings`), and a
+frame is at most 16 KB. A thing's position is kept inside the place's walls.
+
+### Server -> client
+
+| type | payload |
+|---|---|
+| `game.state` | `{"channel","place","you":session,"ref","rev","people":[person],"things":[thing]}` |
+| `game.event` | `{"channel","rev","type":"join","person"}`, `"leave","session"` or `"thing","thing","ref"` |
+| `game.move` | `{"channel","rev","session","s":pose,"things":[thing]}` |
+| `game.refused` | `{"channel","ref","thing"}`: someone else holds it, and this is how it is |
+| `game.out` | `{"channel"}`: you are not in the room. Join again |
+
+`person` is `{"session","user_id","name","s":pose}`, `thing` is
+`{"id","owner","holder","claim","s":body}`. A chair is a thing as well: holding it is
+sitting in it.
+
+- **`session` is one running game,** given at each join. One person on two
+  machines is two sessions.
+- **A claim wins** unless someone else holds the thing, or the sender already
+  holds one: a person has one chair and one thing in hand. Its answer carries the
+  claim's `ref`. Until it comes, a client runs the thing already and ignores
+  other news about it, all of which is older.
+- **`claim`** is the `rev` at which a thing last changed owner.
+- **`rev` counts the events of a place.** An event must be one higher than the
+  last and a `game.move` must equal it; anything else means something was lost,
+  and the client sends `game.sync`. Nothing is sent twice by itself, but the
+  two-second `game.send` of anyone in the place shows up a gap. Positions along
+  the way may go missing unnoticed; where something rests is an event.
+- **Leaving** frees what the session held. Something still moving goes to
+  whoever has been there longest, who finishes the motion. When the last person
+  leaves, everything is forgotten and stands in its usual place next time.
+- **Membership is read on every frame,** and someone removed from the channel is
+  put out at the next frame anybody sends there, before it goes out. So is a
+  session silent for 45 seconds.
+- Metered with `room.*`, in one budget: 40 a second with a burst of 80.
+
 ## Mobile push
 
 Two HTTP endpoints, both bearer-authenticated as the user.

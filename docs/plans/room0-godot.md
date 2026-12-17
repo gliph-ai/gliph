@@ -1,8 +1,9 @@
 # room0 in Godot
 
 Turning room0 from a browser scene into a desktop game: a place a remote team
-can work from all day and play in when they get bored. A first office runs on one
-machine (`bin/room0`, see "Built so far"); nothing is connected to Gliph yet. Decisions are settled one item at a time and dated below.
+can work from all day and play in when they get bored. A first office runs, alone
+or with several people on a Gliph server (see "Built so far"); the Gliph app does
+not open it yet. Decisions are settled one item at a time and dated below.
 
 ## Decisions
 
@@ -231,8 +232,32 @@ up, type at a desk, wave, cheer, dance, and pick up, carry and throw a ball.
 - `bin/room0 --test` walks, sits, types, throws and checks the result.
 - **The other people in it are extras** to judge a busy room by. The decision
   against scripted filler characters stands, so they go when colleagues arrive.
-- **Missing:** other players, chat, voice, the real board, recorded sound (steps,
-  keys and bounces are made from noise), the Gliph app connection, a signed build.
+- **Missing:** chat, voice, the real board, recorded sound (steps, keys and
+  bounces are made from noise), the Gliph app connection, a signed build.
+
+### 2026-12-17: several people in one office
+
+`server/game.go` and `room0/net.gd`; the wire is in `docs/protocol.md`, "Room in
+the game". People see each other walk, sit, type, wave, carry and throw, and a
+chair or ball two people reach for at once goes to one of them.
+`bin/room0 --two` opens two windows on a throwaway server.
+
+- **It follows the physics decision above,** with one number where that has two:
+  a thing's claim number is the place's event count at that moment. Updates need
+  no number of their own, because one socket delivers in order. There is no round
+  number either: a frame counts only for a session in the room, and every
+  session is new after a restart.
+- **The server knows each place's objects by name** (`gameThings`), so a new
+  object in the room goes there first.
+- **Checked** by `bin/room0 --test-two`: whole rooms on a real server, 100 ms
+  delay. Two people who grab or kick at once agree after about 0.13 s. It also
+  loses three in ten messages, kills a game with the ball in the air, brings in
+  a third person late and restarts the server; everyone agrees again each time.
+- **Not yet:** several places, who is where for the whole channel, the channel's
+  live strip, and people in the browser room. A person types in peace only when
+  seated colleagues cannot be hit, which is still to do.
+- **Sign-in is a stopgap:** the game takes a token from its environment
+  (`ROOM0_URL`, `ROOM0_TOKEN`, `ROOM0_CHANNEL`). The app takes that over.
 
 ## Proposed, not decided
 

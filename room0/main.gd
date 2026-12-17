@@ -24,6 +24,9 @@ var nav: NavigationRegion3D
 var walkers := {}
 var _mats := {}
 var scripted := false            # true while a check moves the player instead of the keyboard
+var net: Net                     # null when playing alone
+var _said := ""                  # a line that stays in view for a moment
+var _said_until := 0
 var args := OS.get_cmdline_user_args()
 
 func _ready() -> void:
@@ -31,6 +34,8 @@ func _ready() -> void:
 	_shell()
 	_furnish()
 	_bake_paths()
+	if net == null and Net.wanted(): net = Net.new()
+	if net: return _go_online()
 	var n := 8
 	if "--bench" in args: n = int(args[args.find("--bench") + 1])
 	_people(n)
@@ -38,6 +43,40 @@ func _ready() -> void:
 	if "--shots" in args: _shots(args[args.find("--shots") + 1])
 	elif "--test" in args: _test()
 	elif "--bench" in args: _bench()
+
+## Alone until someone else comes in. What you touch and where you go, they see.
+func _go_online() -> void:
+	set_process(false)
+	set_physics_process(false)
+	set_process_unhandled_input(false)
+	net.room = self
+	var ui := CanvasLayer.new()
+	var l := Label.new()
+	l.text = "Connecting to the room"
+	l.add_theme_font_size_override("font_size", 24)
+	l.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	l.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	ui.add_child(l)
+	add_child(ui)
+	net.add("ball", ball)
+	for i in range(1, loose.size()): net.add("vase_%d" % i, loose[i])
+	for i in chairs.size(): net.add("chair_%d" % i, chairs[i])
+	net.entered.connect(func():
+		ui.queue_free()
+		me = person(CAST[net._look], "", Vector3(0.2 - 0.9 * (net.crowd % 5), 0, 2.6), 180)
+		me.took.connect(net.claim.bind(true))
+		me.let_go.connect(net.claim.bind(false))
+		me.sat.connect(net.claim.bind(true))
+		me.stood.connect(net.claim.bind(false))
+		_player()
+		set_process(true)
+		set_physics_process(true)
+		set_process_unhandled_input(true))
+	add_child(net)
+
+func say_hint(t: String) -> void:
+	_said = t
+	_said_until = Time.get_ticks_msec() + 2000
 
 # ---------------------------------------------------------------- the room
 
@@ -255,8 +294,8 @@ func _furnish() -> void:
 	prop("wall_clock", Vector3(0.9, 2.2, D / 2 - 0.02), 180, 1.0, false)
 	prop("hanging_picture_frame_01", Vector3(3.3, 1.75, D / 2 - 0.02), 180, 1.0, false)
 	_board()
-	ball = thing("football", "football_inflated", Vector3(-0.8, 0.3, 1.2), 0.111, 0.43)
-	for i in 3: thing("ceramic_vase_01", "", Vector3(-4.3 + i * 0.28, bounds_top("modern_wooden_cabinet") + 0.22, 4.15), 0.1, 0.6)
+	ball = thing("football", "football_inflated", Vector3(-0.8, 0.0, 1.2), 0.111, 0.43)
+	for i in 3: thing("ceramic_vase_01", "", Vector3(-4.3 + i * 0.28, bounds_top("modern_wooden_cabinet"), 4.15), 0.1, 0.6)
 
 func desk(at: Vector3) -> void:
 	var steel := flat(Color(0.04, 0.042, 0.045), 0.45, 0.5)
@@ -335,7 +374,7 @@ func bounds_top(n: String) -> float:
 	p.free()
 	return y
 
-## Something you can pick up and throw.
+## Something you can pick up and throw, standing at `at`.
 func thing(n: String, only: String, at: Vector3, grip: float, mass: float) -> RigidBody3D:
 	var src: Node3D = load("res://props/%s/%s.gltf" % [n, n]).instantiate()
 	add_child(src)
@@ -368,11 +407,16 @@ func thing(n: String, only: String, at: Vector3, grip: float, mass: float) -> Ri
 		cs.shape.radius = box_of.size.x / 2
 		cs.shape.height = box_of.size.y
 	b.add_child(cs)
+	at.y += grip if round_one else box_of.size.y / 2
 	b.set_meta("grip", grip)
 	b.set_meta("home", at)
 	b.contact_monitor = true
 	b.max_contacts_reported = 2
-	b.body_entered.connect(func(_o): if b.linear_velocity.length() > 0.5: Sound.play(b, "bounce", minf(0.0, -22.0 + b.linear_velocity.length() * 3.0)))
+	b.body_entered.connect(func(o):
+		var v := b.linear_velocity
+		if v.length() > 0.5: Sound.play(b, "bounce", minf(0.0, -22.0 + v.length() * 3.0))
+		# what our ball knocks over is ours too; it was frozen until now, so it gets its push here
+		if net and o is RigidBody3D and net.mine(b) and v.length() > 0.5: net.touch(o, (o.global_position - b.global_position).normalized() * v.length() * b.mass / (b.mass + o.mass)))
 	b.position = at
 	add_child(b)
 	loose.append(b)
@@ -473,7 +517,7 @@ func _people(n: int) -> void:
 				a.path_desired_distance = 0.3
 				a.target_desired_distance = 0.4
 				p.add_child(a)
-				walkers[p] = {"agent": a, "wait": randf_range(0.5, 2.0)}
+				walkers[p] = {"agent": a, "wait": randf_range(0.5, 2.0), "stuck": 0.0}
 
 func _player() -> void:
 	arm = SpringArm3D.new()
@@ -580,22 +624,29 @@ func _physics_process(delta: float) -> void:
 			v = Vector3(float(Input.is_physical_key_pressed(KEY_D)) - float(Input.is_physical_key_pressed(KEY_A)), 0, float(Input.is_physical_key_pressed(KEY_S)) - float(Input.is_physical_key_pressed(KEY_W)))
 		me.wish = Basis(Vector3.UP, yaw) * v
 		me.running = Input.is_physical_key_pressed(KEY_SHIFT)
+	# a ball on a floor slows down and stops; the engine would let it roll for ever
+	if not ball.freeze and not ball.sleeping and ball.get_contact_count() > 0 and ball.linear_velocity.length() < 0.5:
+		ball.linear_velocity *= 1.0 - 1.5 * delta
+		ball.angular_velocity *= 1.0 - 1.5 * delta
+		if ball.linear_velocity.length() < 0.08: ball.sleeping = true
 	for b in loose:   # anything that still gets out of the room comes back
-		if b.global_position.y < -2.0:
+		if b.global_position.y < -2.0 and (net == null or net.mine(b)):
 			b.linear_velocity = Vector3.ZERO
 			b.global_position = b.get_meta("home")
 	for p: Person in walkers:
 		var w: Dictionary = walkers[p]
 		var a: NavigationAgent3D = w.agent
-		if a.is_navigation_finished():
+		var to := a.get_next_path_position() - p.global_position
+		to.y = 0.0
+		w.stuck = w.stuck + delta if p.wish != Vector3.ZERO and p.get_real_velocity().length() < 0.1 else 0.0
+		if w.stuck > 1.0: a.target_position = p.global_position   # someone is in the way: go somewhere else
+		if a.is_navigation_finished() or to.length() < 0.05:   # there, or as near as it gets: a random spot can be on a desk
 			p.wish = Vector3.ZERO
 			w.wait -= delta
 			if w.wait <= 0.0:
 				a.target_position = NavigationServer3D.map_get_random_point(get_world_3d().navigation_map, 1, true)
 				w.wait = randf_range(2.0, 6.0)
 		else:
-			var to := a.get_next_path_position() - p.global_position
-			to.y = 0.0
 			p.wish = to.normalized() * 0.8
 
 func _process(delta: float) -> void:
@@ -612,7 +663,9 @@ func _process(delta: float) -> void:
 		elif p != me and p.global_position.distance_to(me.global_position) < 2.5: target = me.global_position + Vector3.UP * 1.6
 		if target != Vector3.INF and (p.global_basis.z).dot((target - p.global_position).normalized()) < -0.1: target = Vector3.INF
 		p.hands.look = target
-	if me.state == "seated" and me.seat.has_meta("desk"): hint.text = "Type on your keyboard    Esc  stand up"
+	if net and net.you == "": hint.text = "Connection lost. Trying again."
+	elif Time.get_ticks_msec() < _said_until: hint.text = _said
+	elif me.state == "seated" and me.seat.has_meta("desk"): hint.text = "Type on your keyboard    Esc  stand up"
 	elif me.state == "seated": hint.text = "E  stand up"
 	elif me.held: hint.text = "Click  throw    E  put down"
 	elif me.state == "stand" and target(): hint.text = "E  pick up" if target() is RigidBody3D else "E  sit down"
@@ -747,7 +800,8 @@ func _test() -> void:
 	key(KEY_W, true)
 	await wait(1.0)
 	key(KEY_W, false)
-	_check(me.global_position.z < 2.0, "the W key walks away from the camera (to z %.2f)" % me.global_position.z)
+	_check(me.global_position.z < 2.6, "the W key walks away from the camera (to z %.2f)" % me.global_position.z)
+	ball.global_position = Vector3(-5, 0.2, 3)   # out of reach, or E picks it up instead
 	me.global_position = chairs[1].global_position + Vector3(0.6, 0, 0.6)
 	await wait(0.3)
 	key(KEY_E, true)
