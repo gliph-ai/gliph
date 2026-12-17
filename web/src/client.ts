@@ -696,7 +696,7 @@ export class Client {
         // The core cannot draw a dialog, so it asks. Answering is what fires
         // the action — a cancelled confirm must never become a delete.
         case "AskConfirm":
-          void ask(e.message, "").then((ok) => this.dispatch(this.core.gumAnswer(ok, "")));
+          void ask(e.message, "").then((ok) => this.dispatch(this.core.gumAnswer(!!ok, "")));
           break;
         case "AskPrompt": {
           const got = prompt(e.message);
@@ -767,7 +767,11 @@ export class Client {
     await this.mesh.start(nick);
   }
 
-  onChange(fn: () => void) { this.listeners.push(fn); }
+  /** Answers how to stop listening. */
+  onChange(fn: () => void) {
+    this.listeners.push(fn);
+    return () => { this.listeners = this.listeners.filter((x) => x !== fn); };
+  }
   onAlert(fn: (a: AlertEv) => void) {
     this.alertListeners.push(fn);
   }
@@ -828,7 +832,7 @@ export class Client {
 
   /** A line said inside the 3D room: the same message on the same wire,
    *  marked with the sub-room it came from. */
-  sendRoomMessage(body: string, room: string) { this.dispatch(this.core.sendRoomMessage(body, room)); }
+  sendRoomMessage(cid: string, body: string, room: string) { this.dispatch(this.core.sendRoomMessage(cid, body, room)); }
   /** Set by main.ts: `/update` asked this client to update itself. */
   onUpdate?: () => void;
   onCompose?: (title: string, lang: string, text: string, submit: string) => void;
@@ -1058,7 +1062,7 @@ export class Client {
       // /room0 (or /3d) answered: open the 3D room for that channel. The whole
       // module — three.js included — arrives on this first use, like Monaco.
       case "room.open":
-        void import("./room/room.ts").then((m) => m.openRoom(this.roomCtx(), String(f.d?.channel ?? "")));
+        void this.openRoom(String(f.d?.channel ?? ""));
         break;
     }
     // The open room sees every frame (room.event relays, hello for re-join).
@@ -1074,6 +1078,15 @@ export class Client {
   /** Set by room.ts while a room is open; sees every incoming frame. */
   private roomFrames: ((f: Frame) => void) | null = null;
 
+  /** The game when this computer has it, otherwise the room in the browser. */
+  private async openRoom(channel: string) {
+    if (isTauri()) {
+      const game = await import("./room/game.ts");
+      if (await game.openGame(this.roomCtx(), channel)) return;
+    }
+    (await import("./room/room.ts")).openRoom(this.roomCtx(), channel);
+  }
+
   roomCtx() {
     return {
       send: (f: Frame) => this.send(f),
@@ -1085,9 +1098,11 @@ export class Client {
       setFrames: (fn: ((f: Frame) => void) | null) => { this.roomFrames = fn; },
       // The room says what it has to say through the core, like every other
       // surface, and reads the channel's tail for the log it opens with.
-      say: (body: string, room: string) => this.sendRoomMessage(body, room),
+      say: (cid: string, body: string, room: string) => this.sendRoomMessage(cid, body, room),
       log: (cid: string, limit: number) => JSON.parse(this.core.roomLog(cid, limit)) as EventRow[],
       quiet: () => this.snap.rooms.find((r) => r.channel === this.active)?.you_quiet ?? false,
+      strip: (cid: string) => this.snap.rooms.find((r) => r.channel === cid),
+      encrypted: (cid: string) => this.channel(cid)?.modes.includes("e") ?? false,
       run: (name: string, args: string) => this.runCommand(name, args),
       // For what goes wrong after the room has closed.
       notice: (text: string) => this.notice(text, "error"),
@@ -1120,7 +1135,7 @@ export class Client {
       send: (f: Frame) => this.send(f),
       iceServers: this.ice?.length ? this.ice : undefined,
       confirm: (t: TransferInfo) =>
-        ask(`${t.peer} wants to send you a file`, `"${t.name}" (${t.size} bytes), directly over the local network.`, "accept"),
+        ask(`${t.peer} wants to send you a file`, `"${t.name}" (${t.size} bytes), directly over the local network.`, "accept").then(Boolean),
       onProgress: (p: Progress) => {
         const t = activeTransfers().find((x) => x.id === p.id);
         this.transfers.set(p.id, { ...p, name: t?.name ?? "file", dir: t?.dir ?? "recv" });

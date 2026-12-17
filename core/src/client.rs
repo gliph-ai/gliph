@@ -1711,22 +1711,26 @@ impl Client {
     // ---- sending ----
 
     pub fn send_message(&mut self, body: &str) -> Effects {
-        self.say(body, "message", "")
+        self.say(&self.active.clone(), body, "message", "")
     }
 
     /// A line said inside the 3D room. The same message on the same wire as
     /// anything typed in the channel window, marked with the sub-room it was
-    /// said in — and, while quiet is on, flagged to stay out of the stream.
-    pub fn send_room_message(&mut self, body: &str, room: &str) -> Effects {
-        self.say(body, "message", room)
+    /// said in — and, while quiet is on, flagged to stay out of the stream. It
+    /// names its channel: the game keeps running while you read another one.
+    pub fn send_room_message(&mut self, cid: &str, body: &str, room: &str) -> Effects {
+        if room.is_empty() {
+            return Effects::new(); // not said in the room
+        }
+        self.say(cid, body, "message", room)
     }
 
     /// One sender for both a line and an action. `/me` is a server command in a
     /// server channel and a `kind` on the wire in a nearby one, because there
     /// is no server there to turn it into an event.
-    fn say(&mut self, body: &str, kind: &str, room: &str) -> Effects {
+    fn say(&mut self, cid: &str, body: &str, kind: &str, room: &str) -> Effects {
         let mut fx = Effects::new();
-        let cid = self.active.clone();
+        let cid = cid.to_string();
         if cid.is_empty() || body.trim().is_empty() {
             return fx;
         }
@@ -1745,7 +1749,9 @@ impl Client {
         // the reply graph, which is the price of a jump target.
         let quoted;
         let mut reply_to = String::new();
-        let body = match self.reply_quote() {
+        // A reply being written in the channel window is not for what is said in
+        // the room meanwhile.
+        let body = match self.reply_quote().filter(|_| room.is_empty()) {
             Some(line) => {
                 quoted = line + body;
                 reply_to = std::mem::take(&mut self.reply_to);
@@ -1937,7 +1943,7 @@ impl Client {
                 if rest.is_empty() {
                     self.notice("usage: /me <what you are doing>", "info");
                 } else {
-                    return self.say(&rest, "action", "");
+                    return self.say(&self.active.clone(), &rest, "action", "");
                 }
             }
             "export" => self.export_command(&rest, &mut fx),

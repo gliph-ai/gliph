@@ -404,8 +404,8 @@ rest, rows and audio files both.
 
 | method | path | notes |
 |---|---|---|
-| `GET` | `/api/room/board?channel&kind` | `{"board":{"kind","data","updated_at"}}` — never saved is `data: {}`, not a 404 |
-| `PUT` | `/api/room/board?channel&kind` | body `{"data":{...}}`; a JSON object, max 512 KB serialized (else 400/413); upserts and returns the board |
+| `GET` | `/api/room/board?channel&kind` | `{"board":{"kind","data","updated_at","rev"}}` — never saved is `data: {}` and `rev: 0`, not a 404 |
+| `PUT` | `/api/room/board?channel&kind` | body `{"data":{...},"rev":n}`; a JSON object, max 512 KB serialized (else 400/413). `rev` is the revision this save changes, required. When the board has moved on since: 409 with the board as it is, and the person chooses. Otherwise saved, and returned with its new `rev` |
 | `GET` | `/api/room/notes?channel&room` | `{"voice_notes":[...]}` newest-first, max 50 |
 | `POST` | `/api/room/notes` | multipart: `channel`, `room`, `duration_ms` (1..120000), `file` (≤5 MB; `audio/webm`, `audio/mp4`, `audio/mpeg`, `audio/ogg` or `audio/wav`) → 201 `{"voice_note":{...}}` |
 | `DELETE` | `/api/room/notes/{id}` | the author, a channel op or a server admin; 204 |
@@ -421,14 +421,24 @@ A note serializes as:
 
 Creating one broadcasts `room.event` `{"type":"vnote","op":"new","note":{...}}`
 to the channel, deleting one broadcasts `{"type":"vnote","op":"del","id","room"}`
-— so a wall someone is looking at updates without polling.
+— so a wall someone is looking at updates without polling. Saving a board
+broadcasts `{"type":"board","kind","rev","user_id"}`, without its content.
 
 ## Room in the game
 
 The Godot room0 (`room0/`, `docs/plans/room0-godot.md`) has its own frames, in
 `server/game.go`. They and the browser room's `room.*` do not mix: the two rooms
-do not see each other, and the channel's `room` snapshot and live strip count
-only `room.*`. Metres, y up.
+do not see each other. They share the chat, the boards, the voice notes, and the
+channel's `room` snapshot and live strip, which count the people in both.
+Metres, y up.
+
+The game never holds the account's token. The Gliph app runs it and asks for a
+ticket:
+
+| method | path | notes |
+|---|---|---|
+| `POST` | `/api/game/ticket?channel` | `{"ticket"}`, bearer-authed as the user, members only. Good for 24 hours, three sockets at a time, and no longer than the session that asked for it. Gone after a server restart: ask again. An open socket closes within 10 seconds once its ticket or session ends, and after 45 seconds without a frame |
+| `GET` | `/api/game/socket` | a WebSocket with `Authorization: Bearer <ticket>`. Only the frames below, only for the ticket's channel, and nothing of the channel itself comes down it |
 
 The server simulates nothing. **Whoever touched a thing last runs its physics**
 and streams it; the server decides who that is, and remembers each thing's last
@@ -440,14 +450,17 @@ order.
 
 | type | payload | notes |
 |---|---|---|
-| `game.join` | `{"channel","place","s":pose}` | `place` is `office`, `garden`, `beach` or `camp`, each with its own people and things; answered with `game.state`. A socket is in one place at a time, joining another leaves the first |
+| `game.join` | `{"channel","place","s":pose,"carry":id}` | `place` is one of the sub-rooms named under Chat in the room, each with its own people and things; answered with `game.state`. A socket is in one place at a time, joining another leaves the first. `carry` is what the sender holds there and takes along |
 | `game.send` | `{"channel","s":pose,"things":[{"id","claim","s":body}]}` | about 15 a second while something changes, and one every 2 s regardless. `things` are the ones the sender owns, carried ones too. An update with another `claim` than the record's is ignored |
-| `game.claim` | `{"channel","id","hold","ref","body":body}` | this thing is mine now. `hold` true: picked up, or sat on. False: let go, kicked or bumped |
+| `game.claim` | `{"channel","id","hold","steal","ref","body":body}` | this thing is mine now. `hold` true: picked up, or sat on. False: let go, kicked or bumped. `steal` takes a ball or a vase out of the hands of someone within 2.5 m |
+| `game.rtc` | `{"channel","to":session,"kind","payload"}` | voice signalling, opaque like p2p. Passed on as `{"channel","from":session,"kind","payload"}` when both are in the voice of the same place, otherwise dropped |
 | `game.sync` | `{"channel","ref"}` | answered with `game.state`, carrying the same `ref`: the sender's last claim by then |
 | `game.leave` | `{"channel"}` | |
 
-`pose` is `{"p":[x,y,z],"h":heading,"look":int,"typing":bool,"throw":bool,"do":gesture,"n":int}`;
-`look` is -1 until the client has chosen who to be, and `n` counts gestures.
+`pose` is `{"p":[x,y,z],"h":heading,"look":int,"typing":bool,"throw":bool,"do":gesture,"n":int,"voice":bool,"writes":bool,"away":bool}`;
+`look` is -1 until the client has chosen who to be, `n` counts gestures, and
+`writes` is true while a chat line is being written. `voice` stays false in the
+places where people work: office, garden and terminal.
 `body` is `{"p","q":[x,y,z,w],"v","w","rest":bool}`. Both are rebuilt and clamped
 like `room.*`. A thing's `id` is one of the place's own (`gameMaps`), and a
 frame is at most 16 KB. A thing's position is kept inside the place.
@@ -457,18 +470,22 @@ frame is at most 16 KB. A thing's position is kept inside the place.
 | type | payload |
 |---|---|
 | `game.state` | `{"channel","place","you":session,"ref","rev","people":[person],"things":[thing]}` |
-| `game.event` | `{"channel","rev","type":"join","person"}`, `"leave","session"` or `"thing","thing","ref"` |
+| `game.event` | `{"channel","rev","type":"join","person"}`, `"leave","session"`, `"thing","thing","ref"` or `"home","id"` |
 | `game.move` | `{"channel","rev","session","s":pose,"things":[thing]}` |
 | `game.refused` | `{"channel","ref","thing"}`: someone else holds it, and this is how it is |
 | `game.out` | `{"channel"}`: you are not in the room. Join again |
 
 `person` is `{"session","user_id","name","s":pose}`, `thing` is
-`{"id","owner","holder","claim","s":body}`. A chair is a thing as well: holding it is
-sitting in it.
+`{"id","owner","holder","claim","place","s":body}`. A chair is a thing as well:
+holding it is sitting in it. `place` is set on a ball or a vase that someone took
+to another place. There it goes by `home.id`, such as `office.ball`. A `home`
+event says it is back: in its own place it stands where it belongs, anywhere else
+it is gone. That happens when someone brings it, or when the place it was taken
+to empties.
 
 - **`session` is one running game,** given at each join. One person on two
   machines is two sessions.
-- **A claim wins** unless someone else holds the thing, or the sender already
+- **A claim wins** unless someone else holds the thing and it is not stolen, or the sender already
   holds one: a person has one chair and one thing in hand. Its answer carries the
   claim's `ref`. Until it comes, a client runs the thing already and ignores
   other news about it, all of which is older.

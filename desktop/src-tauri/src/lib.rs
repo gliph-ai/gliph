@@ -9,6 +9,7 @@
 mod devicelink;
 mod mesh;
 mod notifypanel;
+mod room0;
 mod updater;
 
 use tauri::{Emitter, Manager};
@@ -247,6 +248,7 @@ pub fn run() {
                 })
                 .build(),
         )
+        .manage(room0::Room0::default())
         .setup(|app| {
             #[cfg(target_os = "macos")]
             apply_dev_identity();
@@ -267,6 +269,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             js_log,
+            room0::room0_start,
+            room0::room0_send,
+            room0::room0_stop,
             notifypanel::convert_notify_to_panel,
             devicelink::start_device_link,
             updater::check_for_updates,

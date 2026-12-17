@@ -99,12 +99,10 @@ the same one over a local connection to the Gliph app.
 - **Chat** is a native Godot panel. Lines still go through the core, which
   encrypts them, so the keys stay out of the game.
 - **This week board** is rebuilt natively over the same `/api/room/board` data.
-- **Two people editing a board still overwrite each other.** (Lost edits on
-  closing, and a failed load replacing the team's board, were fixed in the
-  Three.js room on 2026-12-16; the port keeps those rules.) Saves carry
-  a whole-number revision and the server refuses an outdated one, or one without
-  a revision, so the Three.js room has to send it from the same day. A refused
-  save keeps the person's version beside the team's and lets them choose.
+- **Two people editing a board** no longer overwrite each other (2026-12-17, in
+  both rooms). Saves carry a whole-number revision and the server refuses an
+  outdated one, or one without a revision. A refused save keeps the person's
+  version beside the team's and lets them choose.
   Closing waits for the save; a board that did not load is read-only.
 - **Encrypted channels:** boards and voice notes are stored readable on the
   server even there, as they are now, and draw.io's page comes from its own
@@ -119,7 +117,15 @@ the same one over a local connection to the Gliph app.
   It needs the editor taken out of the Three.js room first, where it lives now.
   Without WebKitGTK the Gliph app cannot run either, so it covers a missing
   XWayland and add-on faults only. Neither path has been tried yet.
-- **Voice** has to be rebuilt. Godot's WebRTC carries data channels and no audio
+- **Voice, changed on 2026-12-17:** live voice and voice notes run in the Gliph
+  app, with the code the browser room already has, instead of in Godot. The app
+  has the echo canceller, the microphone permission, the relays and a player for
+  every existing note. The game sends who is in the voice and where they stand,
+  and shows it. So two-voip, webrtc-native, the converter and the game's own
+  microphone permission are not needed. The three points below that describe
+  them are the earlier plan. Two games with two browsers and a simulated
+  microphone hear each other; laptop speakers are still to be tried.
+- **Voice, the earlier plan.** Godot's WebRTC carries data channels and no audio
   tracks, so the plan is Opus packets (`goatchurchprime/two-voip-godot-4`) over
   data channels (`godotengine/webrtc-native`), played from each avatar's
   position. Same mesh as now. Packets are unordered and never resent, with a
@@ -305,7 +311,17 @@ besides football.
   both kinds can meet in one room.
 - One room reaches the target look before the other nine are ported.
 
-## The app-to-game interface (proposed)
+## The app-to-game interface
+
+Built on 2026-12-17: `web/src/room/game.ts`, `desktop/src-tauri/src/room0.rs` and
+`room0/link.gd`, checked by `bin/room0 --test-link`. It differs from the proposal
+below in one thing. The game opens its own socket for `game.*` frames with a
+ticket for one channel (`docs/protocol.md`), so movement does not pass through
+the app. The sketch board opens in the app's window.
+
+`/room0` opens the game when this computer has it, otherwise the browser room.
+Today that is only after `bin/room0 --install` in a checkout: there is no signed
+build to download yet.
 
 The game is opened for one server, account and channel, and the app answers for
 that channel only. Most calls below have a counterpart in `roomCtx()` or

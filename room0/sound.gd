@@ -16,14 +16,15 @@ static func play(at: Node3D, n: String, db := 0.0) -> void:
 	p.finished.connect(p.queue_free)
 	p.play()
 
-## A sound that goes on: "sea", "fire" or "wind". `size` is how far it carries.
-static func loop(at: Node3D, n: String, db: float, size: float) -> void:
+## A sound that goes on: "sea", "fire", "wind", "hum" or "motor". `size` is how far it carries.
+static func loop(at: Node3D, n: String, db: float, size: float) -> AudioStreamPlayer3D:
 	var p := AudioStreamPlayer3D.new()
 	p.stream = _going_on(n)
 	p.volume_db = db
 	p.unit_size = size
 	p.autoplay = true
 	at.add_child(p)
+	return p
 
 static func _going_on(n: String) -> AudioStreamWAV:
 	if _made.has(n): return _made[n]
@@ -49,6 +50,10 @@ static func _going_on(n: String) -> AudioStreamWAV:
 				if randf() < 0.0005: pop = randf_range(0.2, 1.0)
 				pop *= 0.985
 				raw[i] = low * 1.1 + r * pop * 0.5
+			"hum": raw[i] = (sin(TAU * 50.0 * t) * 0.5 + sin(TAU * 100.0 * t) * 0.25 + sin(TAU * 150.5 * t) * 0.1) * 0.5 + low * 0.5
+			"motor":
+				var turn := fmod(t * 36.0, 1.0)      # one cylinder, then the next
+				raw[i] = exp(-turn * 5.0) * sin(TAU * turn * 3.0) * 0.8 + mid * exp(-turn * 3.0) * 0.5
 			_: raw[i] = low * (0.9 + 0.6 * sin(TAU * t / 4.0)) + mid * 0.05
 	var data := PackedByteArray()
 	data.resize(long * 2)
@@ -68,7 +73,7 @@ static func _going_on(n: String) -> AudioStreamWAV:
 static func _make(n: String) -> AudioStreamWAV:
 	if _made.has(n): return _made[n]
 	# length in seconds, body tone in Hz, how much noise, how dull the noise is
-	var v: Array = {"step": [0.11, 85.0, 0.5, 0.12], "key": [0.035, 1900.0, 0.8, 0.6], "bounce": [0.16, 130.0, 0.3, 0.2]}[n]
+	var v: Array = {"step": [0.11, 85.0, 0.5, 0.12], "key": [0.035, 1900.0, 0.8, 0.6], "bounce": [0.16, 130.0, 0.3, 0.2], "splash": [0.45, 200.0, 1.0, 0.35]}[n]
 	var rate := 44100
 	var data := PackedByteArray()
 	data.resize(int(v[0] * rate) * 2)

@@ -12,18 +12,29 @@ package main
 // The browser's room keeps its own frames in room.go until it is removed.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
+
+	"github.com/coder/websocket"
 )
 
 const (
 	gameSilence   = 45 * time.Second // a client sends something every 2 s
 	gameMaxFrame  = 16 << 10
-	gameMaxThings = 32 // in one frame
+	gameMaxThings = 32  // in one frame
+	gameReach     = 2.5 // metres, to take something out of another person's hands
+
+	gameTicketLife  = 24 * time.Hour
+	gameTicketsEach = 8 // per person; a ninth drops the oldest
+	gameTicketConns = 3 // one, and the old ones a bad line has left hanging
 )
 
 // gameMap is one place: what can be touched in it, and how far a thing can be
@@ -32,15 +43,16 @@ const (
 type gameMap struct {
 	things []string
 	half   [3]float64
+	quiet  bool // people work here: no live voice
 }
 
 // gameMaps is every place that exists in the game, with its things as room0
 // names them. A new one goes here first.
 var gameMaps = map[string]gameMap{
-	"office": {gameChairs(6, "ball", "vase_1", "vase_2", "vase_3"), [3]float64{6, 3.1, 4.5}},
-	"garden": {gameChairs(8, "ball"), [3]float64{40, 20, 40}},
-	"beach":  {gameChairs(4, "ball"), [3]float64{40, 20, 40}},
-	"camp":   {gameChairs(6, "ball"), [3]float64{40, 20, 40}},
+	"office": {gameChairs(6, "ball", "vase_1", "vase_2", "vase_3"), [3]float64{6, 3.1, 4.5}, true},
+	"garden": {gameChairs(8, "ball"), [3]float64{40, 20, 40}, true},
+	"beach":  {gameChairs(4, "ball"), [3]float64{40, 20, 40}, false},
+	"camp":   {gameChairs(6, "ball"), [3]float64{40, 20, 40}, false},
 }
 
 func gameChairs(n int, things ...string) []string {
@@ -60,6 +72,9 @@ type gamePose struct {
 	Throw  bool       `json:"throw"` // arm going back
 	Do     string     `json:"do"`    // the last gesture, and how many there were
 	N      int        `json:"n"`
+	Voice  bool       `json:"voice"`  // in the live voice of this place
+	Writes bool       `json:"writes"` // is writing a chat line
+	Away   bool       `json:"away"`
 }
 
 // gameBody is where a thing is and how it moves.
@@ -75,11 +90,17 @@ type gameBody struct {
 // and where it was last. A chair is one too: holding it is sitting in it. Claim
 // is the rev at which it last changed owner; an update has to name it, so one
 // from before the thing was lost and won back is not taken for a new one.
+//
+// A ball or a vase can be carried through a door. Where it then is, it goes by
+// its home and its name ("office.ball"); at home its record stays, with Place
+// saying where it went. It is back when the place it was taken to empties, or
+// when someone brings it.
 type gameThing struct {
 	ID     string   `json:"id"`
 	Owner  string   `json:"owner"`
 	Holder string   `json:"holder"`
 	Claim  int64    `json:"claim"`
+	Place  string   `json:"place,omitempty"`
 	S      gameBody `json:"s"`
 }
 
@@ -184,8 +205,14 @@ func (s *Server) gameSweep(cid, place string, members []string, also *gameSeat) 
 			g.conn.Send(Frame{T: "game.out", D: map[string]any{"channel": cid}})
 		}
 	}
+	if len(out) > 0 {
+		s.roomChanged(cid)
+	}
 	if len(p.seats) == 0 {
 		delete(s.gamePlaces, gameKey(cid, place))
+		for id := range p.things {
+			s.gameHome(cid, id, members)
+		}
 		return
 	}
 	for _, g := range out {
@@ -201,6 +228,52 @@ func (s *Server) gameSweep(cid, place string, members []string, also *gameSeat) 
 			p.event(cid, "thing", map[string]any{"thing": *t})
 		}
 	}
+}
+
+// gameHome puts a thing that was carried here back where it belongs.
+func (s *Server) gameHome(cid, id string, members []string) {
+	home, name, away := strings.Cut(id, ".")
+	if away { // nobody who is out of the channel hears of it
+		s.gameSweep(cid, home, members, nil)
+	}
+	if p := s.gamePlaces[gameKey(cid, home)]; away && p != nil && p.things[name] != nil {
+		delete(p.things, name)
+		p.event(cid, "home", map[string]any{"id": name})
+	}
+}
+
+func gameLoose(id string) bool {
+	_, name, away := strings.Cut(id, ".")
+	if !away {
+		name = id
+	}
+	return strings.HasPrefix(name, "ball") || strings.HasPrefix(name, "vase")
+}
+
+// gameCarry takes what someone holds out of the place they leave for `to`, and
+// returns the name it has there. Empty: they hold no such thing.
+func (s *Server) gameCarry(g *gameSeat, id, to string) string {
+	p := s.gamePlaces[gameKey(g.channel, g.place)]
+	t := p.things[id]
+	if t == nil || t.Holder != g.session || !gameLoose(id) || to == g.place {
+		return ""
+	}
+	home, name, guest := strings.Cut(id, ".")
+	if guest {
+		delete(p.things, id)
+		p.event(g.channel, "home", map[string]any{"id": id})
+	} else {
+		home, name = g.place, id
+		*t = gameThing{ID: id, Claim: p.rev + 1, Place: to, S: gameBody{Rest: true}}
+		p.event(g.channel, "thing", map[string]any{"thing": *t})
+	}
+	if home == to {
+		return name
+	}
+	if h := s.gamePlaces[gameKey(g.channel, home)]; guest && h != nil && h.things[name] != nil {
+		h.things[name].Place = to
+	}
+	return home + "." + name
 }
 
 // gameDisconnect is game.leave, and what a closed socket does.
@@ -230,16 +303,24 @@ type gameMsg struct {
 	} `json:"things"`
 
 	// game.claim; ref in game.sync too
-	ID   string   `json:"id"`
-	Hold bool     `json:"hold"`
-	Ref  int64    `json:"ref"`
-	Body gameBody `json:"body"`
+	ID    string   `json:"id"`
+	Hold  bool     `json:"hold"`
+	Steal bool     `json:"steal"` // out of someone's hands
+	Ref   int64    `json:"ref"`
+	Body  gameBody `json:"body"`
+
+	Carry string `json:"carry"` // game.join: the thing in hand comes along
+
+	// game.rtc: opaque SDP/ICE between two people in the same voice (see p2p.go)
+	To      string          `json:"to"`
+	Kind    string          `json:"kind"`
+	Payload json.RawMessage `json:"payload"`
 }
 
 // handleGameFrame answers game.*. Returns false if the frame is not one of ours.
 func (s *Server) handleGameFrame(c *Conn, typ string, raw json.RawMessage) bool {
 	switch typ {
-	case "game.join", "game.send", "game.claim", "game.sync", "game.leave":
+	case "game.join", "game.send", "game.claim", "game.sync", "game.leave", "game.rtc":
 	default:
 		return false
 	}
@@ -260,7 +341,6 @@ func (s *Server) handleGameFrame(c *Conn, typ string, raw json.RawMessage) bool 
 			s.errTo(c, d.Channel, errors.New("no such place"))
 			return true
 		}
-		s.gameDisconnect(c) // from where it was before
 	}
 	// Read on every frame: someone removed from the channel neither moves nor
 	// hears the others from the next frame on.
@@ -273,6 +353,19 @@ func (s *Server) handleGameFrame(c *Conn, typ string, raw json.RawMessage) bool 
 		// Once more, now that nothing can come in between: a join that waited for
 		// the lock while its sender was removed must not show them the room.
 		members = s.St.MemberIDs(d.Channel)
+		if g := s.gameSeats[c]; g != nil { // out of where it was before
+			if g.channel == d.Channel {
+				s.gameSweep(g.channel, g.place, members, nil)
+			}
+			if g.channel == d.Channel && slices.Contains(members, c.user.ID) && s.gameAt(c, d.Channel) != nil {
+				d.Carry = s.gameCarry(g, d.Carry, d.Place)
+			} else {
+				d.Carry = ""
+			}
+			s.gameSweep(g.channel, g.place, s.St.MemberIDs(g.channel), g)
+		} else {
+			d.Carry = ""
+		}
 	}
 	if g := s.gameSeats[c]; g != nil && g.channel == d.Channel {
 		s.gameSweep(d.Channel, g.place, members, nil)
@@ -304,6 +397,8 @@ func (s *Server) handleGameFrame(c *Conn, typ string, raw json.RawMessage) bool 
 		s.gameClaim(g, p, &d)
 	case "game.send":
 		s.gameSend(g, p, &d)
+	case "game.rtc":
+		s.gameRTC(g, p, &d)
 	}
 	return true
 }
@@ -323,6 +418,14 @@ func (s *Server) gameJoin(c *Conn, d *gameMsg) {
 	p := s.gamePlaces[key]
 	if p == nil {
 		p = &gamePlace{things: map[string]*gameThing{}}
+		for k, o := range s.gamePlaces { // what is out of here already
+			cid, place, _ := strings.Cut(k, "/")
+			for id := range o.things {
+				if home, name, away := strings.Cut(id, "."); away && cid == d.Channel && home == d.Place {
+					p.things[name] = &gameThing{ID: name, Place: place, S: gameBody{Rest: true}}
+				}
+			}
+		}
 		s.gamePlaces[key] = p
 	}
 	g := &gameSeat{conn: c, session: id("g"), name: c.user.Nick, channel: d.Channel, place: d.Place, heard: time.Now(),
@@ -330,22 +433,53 @@ func (s *Server) gameJoin(c *Conn, d *gameMsg) {
 	if d.S != nil {
 		g.pose = *d.S
 		g.pose.clean()
+		g.pose.Voice = g.pose.Voice && !gameMaps[d.Place].quiet
 	}
 	s.gameSeats[c] = g
 	p.event(d.Channel, "join", map[string]any{"person": g.view()}) // before the seat exists: the state below is the newcomer's copy
 	p.seats = append(p.seats, g)
+	if d.Carry != "" { // in their hands from the first moment
+		t := &gameThing{ID: d.Carry, Owner: g.session, Holder: g.session, Claim: p.rev + 1, S: gameBody{P: g.pose.P, Q: [4]float64{0, 0, 0, 1}}}
+		p.things[d.Carry] = t
+		p.event(d.Channel, "thing", map[string]any{"thing": *t})
+	}
 	c.Send(p.state(g, 0))
+	s.roomChanged(d.Channel)
+}
+
+// gameRTC passes voice signalling to the one person it is for, and only between
+// two who are both in the voice of this place.
+func (s *Server) gameRTC(g *gameSeat, p *gamePlace, d *gameMsg) {
+	for _, o := range p.seats {
+		if o.session == d.To && o != g && o.pose.Voice && g.pose.Voice {
+			o.conn.Send(Frame{T: "game.rtc", D: map[string]any{"channel": d.Channel, "from": g.session,
+				"kind": capRunes(d.Kind, roomMaxKind), "payload": d.Payload}})
+		}
+	}
+}
+
+// gameOccupants adds the people in the game to a channel's live strip.
+func (s *Server) gameOccupants(cid string) []roomOccupant {
+	s.gameMu.Lock()
+	defer s.gameMu.Unlock()
+	var out []roomOccupant
+	for _, g := range s.gameSeats {
+		if g.channel == cid {
+			out = append(out, roomOccupant{UserID: g.conn.user.ID, Name: g.name, Room: g.place, Voice: g.pose.Voice})
+		}
+	}
+	return out
 }
 
 // gameClaim settles who a thing belongs to. Touching wins, except that nobody
-// takes what another person holds.
+// takes what another person holds, unless they stand next to them and mean to.
 func (s *Server) gameClaim(g *gameSeat, p *gamePlace, d *gameMsg) {
-	if !slices.Contains(gameMaps[g.place].things, d.ID) {
+	t := p.things[d.ID]
+	if t == nil && !slices.Contains(gameMaps[g.place].things, d.ID) {
 		s.errTo(g.conn, d.Channel, errors.New("no such thing"))
 		return
 	}
-	t := p.things[d.ID]
-	no := t != nil && t.Holder != "" && t.Holder != g.session
+	no := t != nil && (t.Place != "" || t.Holder != "" && t.Holder != g.session && !(d.Steal && d.Hold && gameLoose(d.ID) && p.close(g, t.Holder)))
 	if d.Hold { // two hands and one seat: one thing and one chair each
 		for _, o := range p.things {
 			no = no || o.Holder == g.session && o.ID != d.ID && gameChair(o.ID) == gameChair(d.ID)
@@ -370,6 +504,17 @@ func (s *Server) gameClaim(g *gameSeat, p *gamePlace, d *gameMsg) {
 	p.event(d.Channel, "thing", map[string]any{"thing": *t, "ref": d.Ref})
 }
 
+// close says whether someone is within reach of another person.
+func (p *gamePlace) close(g *gameSeat, session string) bool {
+	for _, o := range p.seats {
+		if o.session == session {
+			a, b := g.pose.P, o.pose.P
+			return math.Hypot(math.Hypot(a[0]-b[0], a[1]-b[1]), a[2]-b[2]) < gameReach
+		}
+	}
+	return false
+}
+
 func gameChair(id string) bool { return strings.HasPrefix(id, "chair") }
 
 // gameSend relays where a person and the things they run are. Positions along
@@ -378,6 +523,10 @@ func gameChair(id string) bool { return strings.HasPrefix(id, "chair") }
 func (s *Server) gameSend(g *gameSeat, p *gamePlace, d *gameMsg) {
 	if d.S != nil {
 		d.S.clean()
+		d.S.Voice = d.S.Voice && !gameMaps[g.place].quiet
+		if g.pose.Voice != d.S.Voice {
+			s.roomChanged(d.Channel)
+		}
 		g.pose = *d.S
 	}
 	moving := []gameThing{}
@@ -402,4 +551,143 @@ func (s *Server) gameSend(g *gameSeat, p *gamePlace, d *gameMsg) {
 	for _, t := range settled {
 		p.event(d.Channel, "thing", map[string]any{"thing": t})
 	}
+}
+
+// ---- tickets ----
+
+// A gameTicket lets a running game onto the socket without the account's token:
+// game.* frames, for one channel, and nothing else. The Gliph app asks for it
+// and hands it over. In memory: after a restart the game asks for a new one.
+type gameTicket struct {
+	token   string // the session that asked: signed out means no more games
+	channel string
+	made    time.Time
+	conns   int
+}
+
+// gameSockets lists the game connections of an account, or all of them.
+func (s *Server) gameSockets(uid string) []*Conn {
+	s.gameMu.Lock()
+	defer s.gameMu.Unlock()
+	var out []*Conn
+	for c := range s.gameConns {
+		if uid == "" || c.user.ID == uid {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (s *Server) gameRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/game/ticket", func(w http.ResponseWriter, r *http.Request) {
+		u, err := s.authUser(r)
+		if err != nil {
+			failAuth(w, err)
+			return
+		}
+		cid := r.URL.Query().Get("channel")
+		if _, ok := s.St.MemberRole(cid, u.ID); !ok {
+			fail(w, 403, "not a member of that channel")
+			return
+		}
+		ticket := token()
+		s.gameMu.Lock()
+		defer s.gameMu.Unlock()
+		var old []string
+		for k, t := range s.gameTickets {
+			if time.Since(t.made) > gameTicketLife {
+				delete(s.gameTickets, k)
+			} else if t.token == bearer(r) {
+				old = append(old, k)
+			}
+		}
+		if len(old) >= gameTicketsEach {
+			delete(s.gameTickets, slices.MinFunc(old, func(a, b string) int { return s.gameTickets[a].made.Compare(s.gameTickets[b].made) }))
+		}
+		s.gameTickets[ticket] = &gameTicket{token: bearer(r), channel: cid, made: time.Now()}
+		writeJSON(w, 200, map[string]any{"ticket": ticket})
+	})
+
+	mux.HandleFunc("GET /api/game/socket", func(w http.ResponseWriter, r *http.Request) {
+		s.gameMu.Lock()
+		t := s.gameTickets[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+		if t != nil && (time.Since(t.made) > gameTicketLife || t.conns >= gameTicketConns) {
+			t = nil
+		}
+		if t != nil {
+			t.conns++
+		}
+		s.gameMu.Unlock()
+		if t == nil {
+			fail(w, 401, "ask for a new ticket")
+			return
+		}
+		defer func() {
+			s.gameMu.Lock()
+			t.conns--
+			s.gameMu.Unlock()
+		}()
+		u, err := s.St.UserByToken(t.token)
+		if err != nil {
+			failAuth(w, err)
+			return
+		}
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.CloseNow()
+		ws.SetReadLimit(gameMaxFrame + 1<<10)
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		// Not in s.conns: nothing said in a channel, and no channel list, ever
+		// goes down this socket.
+		c := &Conn{srv: s, ws: ws, user: u, client: "room0", out: make(chan Frame, 64)}
+		go c.write(ctx)
+		defer c.close()
+		defer s.gameDisconnect(c)
+		s.gameMu.Lock()
+		s.gameConns[c] = true
+		s.gameMu.Unlock()
+		defer func() {
+			s.gameMu.Lock()
+			delete(s.gameConns, c)
+			s.gameMu.Unlock()
+		}()
+		var heard atomic.Int64
+		heard.Store(time.Now().UnixNano())
+		go func() { // signed out, suspended, expired or silent: no more game
+			tick := time.NewTicker(s.gameWatch)
+			defer tick.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-tick.C:
+				}
+				_, err := s.St.UserByToken(t.token)
+				if err != nil || time.Since(t.made) > gameTicketLife || time.Since(time.Unix(0, heard.Load())) > gameSilence {
+					ws.CloseNow()
+					return
+				}
+			}
+		}()
+		for {
+			_, data, err := ws.Read(ctx)
+			if err != nil {
+				return
+			}
+			heard.Store(time.Now().UnixNano())
+			var f struct {
+				T string          `json:"t"`
+				D json.RawMessage `json:"d"`
+			}
+			var d struct {
+				Channel string `json:"channel"`
+			}
+			if json.Unmarshal(data, &f) != nil || json.Unmarshal(f.D, &d) != nil || d.Channel != t.channel || !s.handleGameFrame(c, f.T, f.D) {
+				s.errTo(c, t.channel, errors.New("not a frame for this game"))
+			}
+		}
+	})
 }

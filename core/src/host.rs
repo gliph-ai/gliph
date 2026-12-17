@@ -202,8 +202,8 @@ impl GliphClient {
     }
 
     /// A line said inside the 3D room, marked with the sub-room it came from.
-    pub fn send_room_message(&self, body: &str, room: &str) -> String {
-        api::effects_json(&self.inner.borrow_mut().send_room_message(body, room))
+    pub fn send_room_message(&self, cid: &str, body: &str, room: &str) -> String {
+        api::effects_json(&self.inner.borrow_mut().send_room_message(cid, body, room))
     }
 
     /// Aim the next message at an event; `""` cancels. Everything else about a
@@ -475,8 +475,8 @@ mod wasm {
             self.0.send_message(body)
         }
         #[wasm_bindgen(js_name = sendRoomMessage)]
-        pub fn send_room_message(&self, body: &str, room: &str) -> String {
-            self.0.send_room_message(body, room)
+        pub fn send_room_message(&self, cid: &str, body: &str, room: &str) -> String {
+            self.0.send_room_message(cid, body, room)
         }
         #[wasm_bindgen(js_name = roomLog)]
         pub fn room_log(&self, cid: &str, limit: u32) -> String {

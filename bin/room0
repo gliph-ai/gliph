@@ -4,7 +4,9 @@
 #   bin/room0 --test     self-check, no window
 #   bin/room0 --bench N  frame time with N people
 #   bin/room0 --two      two windows, two people, a throwaway Gliph server in between
-#   bin/room0 --test-two self-check of that, no window
+#   bin/room0 --test-two  self-check of that, no window
+#   bin/room0 --test-link self-check of the game and the Gliph app together, no window
+#   bin/room0 --install   /room0 in the Gliph app on this computer opens the game from now on
 set -euo pipefail
 cd "$(dirname "$0")/../room0"
 V=4.8-stable
@@ -37,11 +39,16 @@ server() {
   (cd ../server && go build -o "$dir/gliph" .)
   up
   tokens=()
+  tickets=()
   for nick in ada bram cleo; do
     invite=
     [[ $nick == ada ]] || invite=$("$dir/gliph" -data "$dir/data" -invite 2>/dev/null | grep -oE '[0-9a-f]{16,}' | tail -1)
     tokens+=("$(curl -fsS "$url/api/register" -d "{\"nick\":\"$nick\",\"email\":\"$nick@example.test\",\"password\":\"$(uuidgen)\",\"invite\":\"$invite\"}" |
       python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])')")
+  done
+  channel=$(sqlite3 "$dir"/data/*.db "SELECT id FROM channels WHERE name='general'")
+  for t in "${tokens[@]}"; do
+    tickets+=("$(curl -fsS -X POST "$url/api/game/ticket?channel=$channel" -H "Authorization: Bearer $t" | python3 -c 'import json, sys; print(json.load(sys.stdin)["ticket"])')")
   done
 }
 up() {
@@ -54,21 +61,37 @@ up() {
 }
 if [[ ${1:-} == --two ]]; then
   server
-  export ROOM0_URL=$url ROOM0_CHANNEL=general
-  ROOM0_TOKEN=${tokens[0]} "$GODOT" --path . --resolution 1200x675 --position 40,60 &
-  ROOM0_TOKEN=${tokens[1]} "$GODOT" --path . --resolution 1200x675 --position 700,300 &
+  export ROOM0_URL=$url ROOM0_CHANNEL=$channel
+  ROOM0_TICKET=${tickets[0]} "$GODOT" --path . --resolution 1200x675 --position 40,60 &
+  ROOM0_TICKET=${tickets[1]} "$GODOT" --path . --resolution 1200x675 --position 700,300 &
   wait %2 %3
   exit
 fi
-if [[ ${1:-} == --test-two ]]; then
+if [[ ${1:-} == --test-two || ${1:-} == --test-link ]]; then
   server
-  TEST_URL=$url TEST_TOKENS=$(IFS=,; echo "${tokens[*]}") TEST_DIR=$dir "$GODOT" --headless --path . --script two.gd &
+  export TEST_URL=$url TEST_CHANNEL=$channel TEST_DIR=$dir
+  if [[ $1 == --test-two ]]; then
+    TEST_TOKENS=$(IFS=,; echo "${tokens[*]}") "$GODOT" --headless --path . --script two.gd &
+  else
+    TEST_TOKEN=${tokens[0]} GODOT=$PWD/$GODOT WEB=$PWD/../web node link-test.mjs &
+  fi
   game=$!
   while kill -0 $game 2>/dev/null; do   # the test asks for a server restart half way
     if [[ -f $dir/restart ]]; then rm "$dir/restart"; kill "$(cat "$dir/pid")"; sleep 2; up; fi
     sleep 0.2
   done
   wait $game
+  exit
+fi
+if [[ ${1:-} == --install ]]; then
+  # ponytail: the checkout itself, until there is a signed build to download
+  for id in chat.gliph.desktop chat.gliph.desktop.dev; do
+    to="$HOME/Library/Application Support/$id/room0"
+    mkdir -p "$to"
+    printf '#!/bin/sh\nexec "%s" --path "%s"\n' "$PWD/$GODOT" "$PWD" >"$to/room0"
+    chmod +x "$to/room0"
+  done
+  echo "Type /room0 in the Gliph app."
   exit
 fi
 [[ ${1:-} == --test ]] && exec "$GODOT" --headless --path . -- --test

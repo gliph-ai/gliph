@@ -126,6 +126,8 @@ func OpenStore(path string) (*Store, error) {
 		// When a session was last renewed (UserByToken). Empty until its first
 		// renewal; the expiry counts from the later of this and created_at.
 		`ALTER TABLE sessions ADD COLUMN used_at TEXT NOT NULL DEFAULT ''`,
+		// Which save of a room0 board this is, so an outdated one is refused.
+		`ALTER TABLE room_boards ADD COLUMN rev INTEGER NOT NULL DEFAULT 0`,
 	} {
 		if _, err := db.DB.Exec(ddl(pg, mig)); err != nil && !dupColumn(err) {
 			return nil, fmt.Errorf("migrate: %w", err)

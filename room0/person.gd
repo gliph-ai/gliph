@@ -3,8 +3,11 @@ class_name Person extends CharacterBody3D
 
 const LOOPS := ["idle_breathe_01", "idle_look_around_01", "walk_neutral_01", "run_neutral_01", "sit_chair_idle_neutral_01",
 	"sit_table_idle_neutral_01", "gestic_talk_neutral_01", "gestic_talk_relaxed_01", "dancing_cool"]
-const GESTURES := ["wave_01", "cheer_01", "dancing_cool"]
-const ONCE := ["sit_down_chair_01", "sit_stand_up_chair_01", "wave_01", "cheer_01"]
+# what goes over the line -> the movement, and what floats up with it
+const GESTURES := {"wave": ["wave_01", "👋"], "dance": ["dancing_cool", "🕺"], "heart": ["", "❤️"], "laugh": ["gestic_laugh_loud", "😂"],
+	"thumbs": ["gestic_listen_accept_01", "👍"], "cheer": ["cheer_01", "🎉"], "ouch": ["", ""]}
+const ONCE := ["sit_down_chair_01", "sit_stand_up_chair_01", "wave_01", "cheer_01", "gestic_laugh_loud", "gestic_listen_accept_01"]
+const LEAP := 3.95              # m/s, over a table
 static var _libs := {}
 static var _curves := {}
 static var _speeds := {}
@@ -16,10 +19,17 @@ signal stood(chair: Node3D)
 
 var who := "Male_Adult_08"
 var label := ""
+var user := ""                  # whose account this is
 var wish := Vector3.ZERO        # where the person wants to go, world space, length 0..1
 var running := false
+var jump := false               # asked for; happens on landing when asked a moment too early
+var saying := ""                # in the bubble over their head
+var said_until := INF
+var writing := false            # a chat line, so others see three dots
+var away := false
+var in_voice := false
 var seat: Node3D                # the chair in use
-var state := "stand"            # stand, to_chair, sitting_down, seated, rolling_out, standing_up, gesture
+var state := "stand"            # stand, to_chair, sitting_down, climbing, seated, rolling_out, standing_up, gesture
 var held: RigidBody3D
 var talking := false
 var typing_until := 0.0
@@ -31,6 +41,11 @@ var seen_at := Vector3.ZERO
 var seen_turn := 0.0
 var hands: Hands
 var skeleton: Skeleton3D
+var _body: Node3D
+var _flat := 0.0                # 1 is on your back
+var _hops := 0
+var _landed := 0.0
+var _asked := 0.0
 var _ap: AnimationPlayer
 var _mesh: MeshInstance3D
 var _g := "m"
@@ -54,6 +69,7 @@ func _ready() -> void:
 	shape.position.y = 0.875
 	add_child(shape)
 	var body: Node3D = load("res://people/%s/%s_facial.fbx" % [who, who]).instantiate()
+	_body = body
 	add_child(body)
 	skeleton = body.get_node("Skeleton3D")
 	for c in skeleton.get_children(): if c is MeshInstance3D: _mesh = c
@@ -135,11 +151,37 @@ func play(n: String, blend := 0.3) -> void:
 	if _ap.current_animation != n: _ap.play(n, blend)
 
 func gesture(n: String) -> void:
-	if state == "stand":
+	last_gesture = n
+	gestures += 1
+	if n == "ouch": return say("ouch ^$&*!", 4.0)
+	_float(GESTURES[n][1])
+	if state == "stand" and GESTURES[n][0] != "":
 		state = "gesture"
-		last_gesture = n
-		gestures += 1
-		play(n)
+		play(GESTURES[n][0])
+
+func say(t: String, secs := 20.0) -> void:
+	saying = t
+	said_until = Time.get_ticks_msec() / 1000.0 + secs
+
+func _float(t: String) -> void:
+	if not is_inside_tree(): return
+	var l := Label3D.new()
+	l.text = t
+	l.font_size = 96
+	l.pixel_size = 0.0025
+	l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	l.no_depth_test = true
+	l.position = head() - global_position + Vector3(randf_range(-0.2, 0.2), 0.35, 0)
+	l.top_level = false
+	add_child(l)
+	var w := l.create_tween()
+	w.tween_property(l, "position:y", l.position.y + 0.8, 1.6)
+	w.parallel().tween_property(l, "modulate:a", 0.0, 0.6).set_delay(1.0)
+	w.tween_callback(l.queue_free)
+
+## Where the head is, whatever the person is doing.
+func head() -> Vector3:
+	return skeleton.global_transform * skeleton.get_bone_global_pose(skeleton.find_bone("Bip01 Head")).origin
 
 func sit(chair: Node3D) -> void:
 	if state not in ["stand", "gesture"] or chair.has_meta("user"): return
@@ -152,7 +194,41 @@ func sit(chair: Node3D) -> void:
 	# the movement ends half a metre behind where it starts: begin in front of the chair
 	_from = out - chair.global_basis * Vector3(0, 0, _curve("sit_down_chair_01", 1.0).z)
 	_from.y = chair.global_position.y
+	if pose(): _from = _beside(global_position)
+	elif chair.has_meta("vehicle"): _from = global_position
 	sat.emit(chair)
+
+## "" for a chair, "lie" for a lounger, "perch" for a branch.
+func pose() -> String:
+	return seat.get_meta("pose", "") if seat else ""
+
+## The spot on the ground next to a lounger or under a branch, on the side of `near`.
+func _beside(near: Vector3) -> Vector3:
+	var at := seat.global_position
+	if pose() == "lie":
+		var side := signf(seat.to_local(near).x)
+		at += seat.global_basis * Vector3(0.75 * (side if side != 0.0 else 1.0), 0, 0.3)
+	else: at += seat.global_basis.z * 0.5
+	var hit := get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(at, at + Vector3.DOWN * 8.0, 1))
+	return hit.position if hit else Vector3(at.x, global_position.y, at.z)
+
+## Up into the tree or onto the lounger, hands first.
+func _climb() -> void:
+	state = "climbing"
+	_ap.speed_scale = 1.0
+	var up := pose() == "perch"
+	var chair := seat
+	play("walk_neutral_01" if up else "idle_breathe_01", 0.3)
+	var t := create_tween().set_process_mode(Tween.TWEEN_PROCESS_PHYSICS).set_trans(Tween.TRANS_SINE)
+	var to := seat.global_position
+	if up:
+		t.tween_property(self, "global_position", to + Vector3(0, -0.3, 0) + seat.global_basis.z * 0.35, maxf(0.8, (to.y - global_position.y) / 1.3))
+		t.tween_property(self, "global_position", to, 0.5)
+	else:         # the seat may be on the water, and never quite still
+		var from := global_position
+		t.tween_method(func(f): if seat == chair: global_position = from.lerp(seat.global_position, f) + Vector3.UP * 0.35 * sin(f * PI), 0.0, 1.0, 0.9)
+		if pose(): t.parallel().tween_property(self, "_flat", 1.0, 0.9)
+	t.tween_callback(func(): if state == "climbing" and seat == chair: _seated())
 
 ## Desk chairs roll back to let you in, and up to the desk once you sit. Returns where the chair ends up.
 func _roll(out: bool) -> Vector3:
@@ -173,6 +249,7 @@ func _go_to_chair(delta: float) -> void:
 	if left.length() < 0.01 and absf(angle_difference(rotation.y, seat.global_rotation.y)) < 0.08:
 		rotation.y = seat.global_rotation.y
 		_ap.speed_scale = 1.0
+		if pose() or seat.has_meta("vehicle"): return _climb()
 		state = "sitting_down"
 		play("sit_down_chair_01", 0.25)
 
@@ -182,17 +259,24 @@ func sit_now(chair: Node3D) -> void:
 	seat = chair
 	global_position = chair.global_position
 	global_rotation.y = chair.global_rotation.y
+	_from = global_position
+	if pose() == "lie": _flat = 1.0
 	_seated()
 
 func _seated() -> void:
 	state = "seated"
 	_ap.speed_scale = 1.0
 	_roll(false)
-	play("sit_table_idle_neutral_01" if seat.has_meta("desk") else "sit_chair_idle_neutral_01", 0.4)
+	play("idle_breathe_01" if pose() == "lie" else "sit_table_idle_neutral_01" if seat.has_meta("desk") else "sit_chair_idle_neutral_01", 0.4)
+	if pose() == "perch": say("digging this view dude", 6.0)
 	_ap.seek(randf() * 20.0)
 
 func stand() -> void:
 	if state != "seated": return
+	if seat.has_meta("vehicle") and seat.get_meta("vehicle").exit(seat) == Vector3.INF: return say("no ground to stand on here", 3.0)
+	if pose() or seat.has_meta("vehicle"):
+		stood.emit(seat)
+		return _get_off()
 	state = "rolling_out"
 	stood.emit(seat)
 	_roll(true)
@@ -202,19 +286,45 @@ func stand() -> void:
 	_from = global_position
 	play("sit_stand_up_chair_01", 0.3)
 
+## Off a lounger, out of a boat, or a jump down from a branch.
+func _get_off() -> void:
+	var to := global_position
+	if seat.has_meta("vehicle"): to = seat.get_meta("vehicle").exit(seat)
+	elif pose() == "lie": to = _beside(global_position + global_basis.x)
+	else: to += seat.global_basis.z * 0.5
+	var chair := seat
+	var high := pose() == "perch"
+	state = "standing_up"
+	play("idle_breathe_01", 0.4)
+	var t := create_tween().set_process_mode(Tween.TWEEN_PROCESS_PHYSICS).set_trans(Tween.TRANS_SINE)
+	t.tween_property(self, "global_position", to, 0.15 if high else 0.8)
+	t.parallel().tween_property(self, "_flat", 0.0, 0.15 if high else 0.8)
+	t.tween_callback(func():
+		if seat != chair: return
+		seat.remove_meta("user")
+		seat = null
+		global_rotation = Vector3(0, global_rotation.y, 0)
+		velocity = Vector3.ZERO
+		state = "stand")
+
 ## Out of the chair at once: someone else had it first, or this person is gone.
 func leave_seat() -> void:
 	if not seat: return
 	seat.remove_meta("user")
-	_roll(false)
+	if not seat.has_meta("vehicle"): _roll(false)
+	if seat.has_meta("vehicle") and state != "to_chair":
+		var out: Vector3 = seat.get_meta("vehicle").exit(seat)
+		global_position = out if out != Vector3.INF else _from
+	elif state != "to_chair": global_position = _from
 	seat = null
-	if state != "to_chair": global_position = _from
+	_flat = 0.0
+	global_rotation = Vector3(0, global_rotation.y, 0)
 	state = "stand"
 	_ap.speed_scale = 1.0
 
 func _finished(n: StringName) -> void:
 	if n == &"sit_down_chair_01" and state == "sitting_down": _seated()
-	elif n == &"sit_stand_up_chair_01" and state == "standing_up":
+	elif n == &"sit_stand_up_chair_01" and state == "standing_up" and seat:
 		seat.remove_meta("user")
 		_roll(false)
 		seat = null
@@ -225,13 +335,18 @@ func _curve(n: String, f: float) -> Vector3:
 	var c: Curve3D = _curves[_g + n]
 	return c.samplef(clampf(f, 0.0, 1.0) * 32.0)
 
-func grab(body: RigidBody3D) -> void:
-	if held or body.has_meta("holder"): return
+func grab(body: RigidBody3D, steal := false) -> void:
+	if held: return
+	if steal and body.has_meta("holder"): body.get_meta("holder").lose()
+	if body.has_meta("holder"): return
+	take(body)
+	took.emit(body)
+
+func take(body: RigidBody3D) -> void:
 	held = body
 	body.set_meta("holder", self)
 	body.freeze = true
 	body.collision_layer = 0
-	took.emit(body)
 
 ## Someone else has it, or it was let go in their game: no throw of our own.
 func lose() -> void:
@@ -240,6 +355,12 @@ func lose() -> void:
 	held.remove_meta("holder")
 	held.collision_layer = 4
 	held = null
+
+## Through a door with it: out of these hands without a word to the others.
+func hand_over() -> RigidBody3D:
+	var b := held
+	lose()
+	return b
 
 func throwing() -> bool:
 	return _throw >= 0.0
@@ -270,6 +391,7 @@ func _release(v: Vector3) -> void:
 	held.remove_meta("holder")
 	held.linear_velocity = v
 	held.angular_velocity = global_basis.x * -v.length() * 1.2
+	held.set_meta("last", self)
 	var body := held
 	held = null
 	let_go.emit(body)
@@ -277,23 +399,41 @@ func _release(v: Vector3) -> void:
 func _physics_process(delta: float) -> void:
 	match state:
 		"to_chair": _go_to_chair(delta)
-		"seated", "rolling_out": global_position = seat.global_position
+		"seated", "rolling_out":
+			if seat.has_meta("vehicle"): global_transform = seat.global_transform.orthonormalized()
+			else: global_position = seat.global_position
 		"sitting_down": global_position = _from + global_basis * _curve("sit_down_chair_01", _ap.current_animation_position / _ap.current_animation_length)
 		"standing_up": global_position = _from + global_basis * _curve("sit_stand_up_chair_01", _ap.current_animation_position / _ap.current_animation_length)
 		"stand", "gesture":
 			if remote: _be_moved(delta)
 			else: _walk(delta)
+	if _flat > 0.0 or _body.position != Vector3.ZERO:    # on your back: hips on the seat, feet along it, the back against the rest
+		_body.transform = Transform3D(Basis(Vector3.RIGHT, -PI / 2 * _flat), Vector3(0, 0.12, 1.15) * _flat)
+		hands.bend = 0.55 * _flat
 	_use_hands(delta)
 
 func _walk(delta: float) -> void:
 	var top := 3.6 if running else 1.55
+	_asked = 0.18 if jump else _asked - delta
+	jump = false
+	_landed = _landed + delta if is_on_floor() else 0.0
+	if _landed > 0.2: _hops = 0
+	if is_on_floor() and _asked > 0.0:      # one jump right after the other makes you faster
+		_asked = 0.0
+		velocity.y = LEAP
+		_hops = mini(_hops + 1, 5)
+		if state == "gesture": state = "stand"
+	top *= 1.0 + 0.09 * maxi(0, _hops - 1)
 	var want := wish.limit_length(1.0) * top
 	if want.length() > 0.1 and state == "gesture": state = "stand"
 	var flat := Vector3(velocity.x, 0, velocity.z).move_toward(want, delta * (9.0 if want.length() > 0.1 else 12.0))
 	velocity = Vector3(flat.x, velocity.y - 9.8 * delta, flat.z)
+	var fell := velocity.y
 	if flat.length() > 0.15 and _throw < 0.0:
 		rotation.y = lerp_angle(rotation.y, atan2(flat.x, flat.z), 1.0 - exp(-10.0 * delta))
 	move_and_slide()
+	if fell < -2.0 and is_on_floor(): Sound.play(self, "step", -10.0)
+	if not is_on_floor() and absf(velocity.y) > 1.0: return _leap()
 	_stride(Vector3(get_real_velocity().x, 0, get_real_velocity().z).length())
 
 func _be_moved(delta: float) -> void:
@@ -303,7 +443,13 @@ func _be_moved(delta: float) -> void:
 	rotation.y = lerp_angle(rotation.y, seen_turn, 1.0 - exp(-25.0 * delta))
 	var real := Vector2(velocity.x, velocity.z).length()
 	if real > 0.4 and state == "gesture": state = "stand"
+	if absf(velocity.y) > 1.6: return _leap()
 	_stride(real)
+
+## In the air: the widest moment of a running step, held.
+func _leap() -> void:
+	play("run_neutral_01", 0.15)
+	_ap.speed_scale = 0.12
 
 func _stride(real: float) -> void:
 	if state == "gesture":
@@ -343,11 +489,24 @@ func _use_hands(delta: float) -> void:
 			hands.target[s] = keys.global_transform * Transform3D(Basis(x, y, x.cross(y)), Vector3(side * 0.085, 0.062, 0.105) + sway)
 			hands.goal[s] = 1.0
 			hands.curl[s] = 0.18
+	if state == "climbing" and pose() == "perch":      # one hand after the other
+		for s in ["L", "R"]:
+			var side := 1.0 if s == "L" else -1.0
+			hands.target[s] = global_transform * Transform3D(Basis(Vector3.UP, Vector3.BACK, Vector3.RIGHT), Vector3(side * 0.18, 1.85 + 0.22 * sin(_t * 5.0 + side * PI / 2), 0.35))
+			hands.goal[s] = 1.0
+			hands.curl[s] = 0.9
+	elif state == "seated" and seat.has_meta("vehicle") and seat.get_meta("vehicle").seats[0] == seat:  # oars, a wheel
+		var on: Dictionary = seat.get_meta("vehicle").grips
+		for s in on:
+			hands.target[s] = on[s].global_transform
+			hands.goal[s] = 1.0
+			hands.curl[s] = 0.9
 	if held: _hold(delta)
 
 func _hold(delta: float) -> void:
 	var r: float = held.get_meta("grip", 0.11)
 	var chest := Vector3(0, 1.08, 0.36) if state != "seated" else Vector3(0, 0.95, 0.38)
+	if _flat > 0.5: chest = Vector3(0, 0.85, -0.1)
 	var at := chest
 	if _throw >= 0.0:   # back over the shoulder, then through
 		_throw += delta / 0.42

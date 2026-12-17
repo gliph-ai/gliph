@@ -341,6 +341,7 @@ func (s *Server) RoutesWith(webDir, uploadDir, downloadDir string) http.Handler 
 	s.iceRoutes(mux)
 	// 3D room boards + voice notes; the audio lives beside the uploads dir.
 	s.roomRoutes(mux)
+	s.gameRoutes(mux)
 	s.downloadRoutes(mux, downloadDir)
 
 	// The whole changelog, oldest first — the same notes clients see in the

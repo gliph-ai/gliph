@@ -23,7 +23,9 @@ func enter(token: String) -> Node3D:
 	var room: Node3D = load("res://main.tscn").instantiate()
 	room.scripted = true
 	room.net = Net.new()
-	room.net.login = {"url": url, "token": token, "channel": "general"}
+	room.net.login = {"url": url, "ticket": "", "channel": OS.get_environment("TEST_CHANNEL")}
+	room.net.renew = func(): _ticket(token, room.net)
+	await _ticket(token, room.net)
 	room.net.lag = 0.1
 	v.add_child(room)
 	for i in 100:
@@ -33,6 +35,15 @@ func enter(token: String) -> Node3D:
 		print("FAIL  no answer from the server")
 		quit(1)
 	return room
+
+## What the Gliph app does for a game.
+func _ticket(token: String, net: Net) -> void:
+	var h := HTTPRequest.new()
+	root.add_child(h)
+	h.request(url + "/api/game/ticket?channel=" + net.login.channel, ["Authorization: Bearer " + token], HTTPClient.METHOD_POST)
+	var got: Array = await h.request_completed
+	if got[1] == 200: net.login.ticket = JSON.parse_string(got[3].get_string_from_utf8()).ticket
+	h.queue_free()
 
 ## The person in `there` that is the player of `who`.
 func seen(there, who) -> Person:
@@ -83,17 +94,50 @@ func _run() -> void:
 	await wait(0.8)
 	check(seen(b, a).global_position.distance_to(a.me.global_position) < 0.02, "and stops in the same spot")
 
+	var t := 0.0
+	a.me.jump = true
+	t = await until(func(): return seen(b, a).global_position.y > 0.5, 2.0)
+	check(t >= 0.0, "a jump is seen")
+	await wait(0.8)
+	a.me.gesture("wave")
+	t = await until(func(): return seen(b, a).state == "gesture" and seen(b, a)._ap.current_animation == "wave_01", 2.0)
+	check(t >= 0.0, "and so is a wave")
+	a.hud.talk()
+	t = await until(func(): return seen(b, a).writing, 2.0)
+	a.hud.hush()
+	check(t >= 0.0, "and that someone is writing a line")
+	var was: String = a.me.who
+	a.dress(true)
+	a.be(a.CAST.find(was) + 3)
+	a.dress(false)
+	t = await until(func(): return seen(b, a).who == a.me.who, 2.0)
+	check(t >= 0.0 and a.me.who != was, "someone who changes looks different on both screens")
+	await wait(0.4)
 	a.me.grab(a.ball)
 	await wait(0.7)
 	check(seen(b, a).held == b.ball and b.ball.global_position.distance_to(seen(b, a).global_position + Vector3.UP) < 0.6, "a ball picked up is in those hands over there")
-	b.me.grab(b.ball)
-	check(b.me.held == null, "nobody takes it out of them")
+	put(b, Vector3(1.6, 0, 1.6))
+	await wait(0.4)
+	b.me.grab(b.ball, true)
+	await wait(0.8)
+	check(a.me.held == a.ball and b.me.held == null, "nobody takes it from across the room")
+	put(b, a.me.global_position + Vector3(0.9, 0, 0))
+	await wait(0.5)
+	b.me.grab(b.ball, true)
+	t = await until(func(): return a.me.held == null and b.me.held == b.ball and seen(a, b).held == a.ball, 3.0)
+	check(t >= 0.0 and a.me.saying == "you have lost the lead", "but up close you can steal it")
+	await wait(0.6)
+	a.me.grab(a.ball, true)
+	t = await until(func(): return b.me.held == null and a.me.held == a.ball and seen(b, a).held == b.ball, 3.0)
+	check(t >= 0.0, "and it can be stolen back")
+	put(b, Vector3(1.2, 0, 1.2))
+	await wait(0.6)
 	a.me.throw_held(Vector3(2, 3, 5))
 	await wait(0.35)
 	check(seen(b, a).throwing(), "the arm goes back over there too")
 	await wait(0.6)
 	check(b.ball.global_position.distance_to(a.ball.global_position) < 2.5 and not b.ball.has_meta("holder"), "the throw is seen")
-	var t: float = await until(func(): return settled([a, b]), 25.0)
+	t = await until(func(): return settled([a, b]), 25.0)
 	check(t >= 0.0, "and comes to rest in the same place (%.3f m apart)" % apart(a, b))
 
 	# both catch it at the same moment
@@ -208,13 +252,20 @@ func _run() -> void:
 	on.yaw = on.doors[0].global_rotation.y
 	on.use()
 	await until(func(): return on.here == "garden" and not on._going, 20.0)
-	t = await until(func(): return c.net.others.is_empty() and not c.ball.has_meta("holder"), 3.0)
-	check(t >= 0.0 and on.here == "garden" and on.net.others.is_empty(), "someone who goes to the garden is gone from the office, and the ball stays")
+	t = await until(func(): return c.net.others.is_empty() and c.ball.has_meta("away"), 3.0)
+	check(t >= 0.0 and not c.ball.visible and on.here == "garden" and on.net.others.is_empty(), "someone who goes to the garden is gone from the office, and took the ball")
+	check(on.me.held != null and on.me.held != on.ball and on.me.held.get_meta("id") == "office.ball", "and has it in the garden")
 	await c.go("garden")
 	t = await until(func(): return seen(c, on) != null and seen(on, c) != null, 3.0)
 	check(t >= 0.0, "whoever follows finds them there")
 	await wait(0.5)
 	check(seen(c, on).global_position.distance_to(on.me.global_position) < 0.05, "standing in the same spot on the grass")
+	t = await until(func(): return seen(c, on).held != null and seen(c, on).held.get_meta("id") == "office.ball", 3.0)
+	check(t >= 0.0, "with the ball from the office in hand")
+	on.me.drop()
+	var guest: RigidBody3D = on.net.things["office.ball"]
+	t = await until(func(): return guest.sleeping and c.net.things["office.ball"].global_position.distance_to(guest.global_position) < 0.01, 25.0)
+	check(t >= 0.0, "put down, it lies in the same place for both")
 	put(on, on.world.at(9.0, 0.0, 0.05))
 	on.ball.global_position = on.world.at(9.0, -1.0, 1.0)
 	on.net.claim(on.ball, false)
@@ -235,4 +286,8 @@ func _run() -> void:
 	c.go("office")
 	t = await until(func(): return c.here == "office" and not c._going and c.net.you != "" and c.is_processing_unhandled_input(), 25.0)
 	check(t >= 0.0, "going through a door while the server is away works once it is back (%.1f s)" % t)
+	t = await until(func(): return not c.ball.has_meta("away") and c.ball.visible, 5.0)
+	check(t >= 0.0, "and the ball is back in the office")
+	t = await until(func(): return not on.net.things.has("office.ball"), 5.0)
+	check(t >= 0.0, "and gone from the garden")
 	quit(1 if failed else 0)

@@ -258,7 +258,7 @@ impl Client {
     fn script_say(&mut self, cid: &str, text: &str, fx: &mut Vec<Effect>) {
         let active = std::mem::replace(&mut self.active, cid.to_string());
         let reply = std::mem::take(&mut self.reply_to);
-        fx.extend(self.say(text, "message", ""));
+        fx.extend(self.say(&self.active.clone(), text, "message", ""));
         self.active = active;
         self.reply_to = reply;
     }

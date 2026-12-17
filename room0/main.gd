@@ -1,5 +1,6 @@
 extends Node3D
-## The quiet office: builds the room, puts people in it and gives you one of them.
+## room0: builds a place, puts people in it and gives you one of them.
+## The Gliph app starts it for a channel (link.gd). Without the app you play alone.
 ## Run with `-- --shots DIR` for pictures, `-- --test` for the self-check, `-- --bench N` for N people.
 
 const W := 12.0
@@ -23,36 +24,114 @@ var yaw := 0.0
 var pitch := -0.18
 var arm: SpringArm3D
 var cam: Camera3D
-var hint: Label
-var dot: Label                   # where a throw is aimed
+var hud: Hud
 var eye := 1.55                  # camera height, follows sitting and standing
 var nav: NavigationRegion3D
 var walkers := {}
 var _mats := {}
 var scripted := false            # true while a check moves the player instead of the keyboard
 var net: Net                     # null when playing alone
+var link: Link                   # null without the Gliph app
+var channel := ""                # its name
+var members := []                # of the channel: {id, name, place}, place "" when not in the room
+var quiet := false               # our lines stay out of the channel's stream
+var voice := {"active": false, "muted": false, "connected": 0}
+var notes := []                  # voice notes left in this place
+var playing := ""
+var recording := -1.0
+var boards := {}                 # "tasks" -> {rev, data}, as the server has it
+var wall: Board                  # the picture of the board on the office wall
+var look := -1                   # who you chose to be
+var hour := -1.0                 # of the day, for the light; -1 is now
+var landmarks: Array[Node3D] = []
+var screens := {}
+var _was := -1                   # who you were before choosing
+var _idle := 0.0
+var _day := []                   # sky, environment, sun, probe of the office
+var _minute := 60.0
+var _tick := 0.0
+var _ouch := 0
+var _encrypted := false
+var _warned := false
+var _id := ""                    # the channel's
+var _file := ConfigFile.new()
 var _said := ""                  # a line that stays in view for a moment
 var _said_until := 0
 var args := OS.get_cmdline_user_args()
 
 func _ready() -> void:
-	if net == null and Net.wanted(): net = Net.new()
+	get_tree().auto_accept_quit = false
+	hud = Hud.new()
+	hud.room = self
+	add_child(hud)
+	if not net: _file.load("user://room0.cfg")
+	look = _file.get_value("me", "look", -1)
+	AudioServer.set_bus_mute(0, _file.get_value("me", "mute", false))
 	var place: String = args[args.find("--place") + 1] if "--place" in args else "office"
+	if "--hour" in args: hour = float(args[args.find("--hour") + 1])
+	elif args: hour = 11.0
+	if Link.wanted():
+		_run(false)
+		link = Link.new()
+		link.heard.connect(_from_app)
+		add_child(link)
+		return link.say("ready")
+	if OS.has_environment("ROOM0_TICKET"):      # bin/room0 --two: no app, but a server
+		net = Net.new()
+		net.login = {"url": OS.get_environment("ROOM0_URL"), "ticket": OS.get_environment("ROOM0_TICKET"), "channel": OS.get_environment("ROOM0_CHANNEL")}
 	_enter(place if place in PLACES else "office")
 	if net: return
 	if "--shots" in args: _shots(args[args.find("--shots") + 1])
 	elif "--test" in args: _test()
 	elif "--bench" in args: _bench()
 
-func _enter(place: String) -> void:
+func _run(on: bool) -> void:
+	set_process(on)
+	set_physics_process(on)
+	set_process_input(on)
+	set_process_unhandled_input(on)
+
+func _enter(place: String, carry := "") -> void:
 	build(place)
-	if net: return _go_online()
+	_name_things()
+	if link: link.say("place", {"place": place, "wall": place in NOTES})
+	if net: return _go_online(carry)
 	_people(int(args[args.find("--bench") + 1]) if "--bench" in args else 8 if here == "office" else 5 if "--shots" in args else 1)
 	_player()
+	if carry == "": return
+	carry = name_in(here, _came, carry)
+	var mine := loose.filter(func(b): return b.get_meta("id") == carry)
+	me.take(mine[0] if mine else guest(carry))
 
-## Through a door: the place we are in comes down, the other one goes up, and we walk in at its door.
+func _name_things() -> void:
+	if ball: ball.set_meta("id", "ball")
+	var k := 0
+	for b in loose: if b != ball:
+		k += 1
+		b.set_meta("id", "vase_%d" % k)
+	for i in chairs.size(): chairs[i].set_meta("id", "chair_%d" % i)
+
+## What a thing from this place is called in another one, and at home again by its own name.
+static func name_in(to: String, from: String, id: String) -> String:
+	var full := id if "." in id else from + "." + id
+	return full.trim_prefix(to + ".")
+
+## A ball or a vase that someone brought from another place.
+func guest(id: String) -> RigidBody3D:
+	if id.get_slice(".", 0) not in PLACES: return null
+	var n := id.get_slice(".", 1)
+	var d := doors[0].global_transform.translated_local(Vector3(0, 0.1, 1.2)).origin
+	var b: RigidBody3D
+	if n == "ball": b = thing("football", "football_inflated", d, 0.111, 0.43)
+	elif n.begins_with("vase_"): b = thing("ceramic_vase_01", "", d, 0.1, 0.6)
+	else: return null
+	b.set_meta("id", id)
+	return b
+
+## Through a door: the place we are in comes down, the other one goes up, and we walk in at its door
+## with what we have in our hands.
 func go(to: String) -> void:
-	if _going: return
+	if _going or not hud.close(): return
 	_going = true
 	var veil := CanvasLayer.new()
 	veil.layer = 10
@@ -67,23 +146,26 @@ func go(to: String) -> void:
 	l.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	dark.add_child(l)
 	add_child(veil)
-	if me.held: me.drop()
+	_remember()
+	if link and to in QUIET: link.say("voice", {"on": false})       # also when it is still asking for the microphone
+	var carry := ""
+	if me.held:
+		var b := me.hand_over()
+		if net == null or net.mine(b): carry = b.get_meta("id")
 	for i in 3: await get_tree().process_frame   # the line above is on the screen before the work starts
-	set_process(false)
-	set_physics_process(false)
-	set_process_unhandled_input(false)
-	var old := net
-	if old:      # a new one starts clean; the server puts us out of the old place when its line closes
-		net = Net.new()
-		net.login = old.login
-		net.lag = old.lag
-		old.free()
-	for c in get_children(): if c != veil: c.free()
-	for list in [people, loose, chairs, doors]: list.clear()
+	_run(false)
+	var kept := {"in_voice": me.in_voice and to not in QUIET, "away": me.away, "gestures": me.gestures, "last_gesture": me.last_gesture}
+	if net: net.leave()
+	for c in get_children(): if c not in [veil, hud, net, link]: c.free()
+	for list in [people, loose, chairs, doors, landmarks]: list.clear()
 	walkers.clear()
+	screens.clear()
+	wall = null
+	notes = []
+	ball = null
 	me = null
 	_came = here
-	_enter(to)
+	_enter(to, carry)
 	if net:
 		var since := Time.get_ticks_msec()
 		while net.you == "":     # it keeps trying by itself; say so, and give the mouse back
@@ -94,10 +176,8 @@ func go(to: String) -> void:
 				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 				if Input.is_physical_key_pressed(KEY_ESCAPE): return get_tree().quit()
 			await get_tree().process_frame
-	if not net:
-		set_process(true)
-		set_physics_process(true)
-		set_process_unhandled_input(true)
+	for k in kept: me.set(k, kept[k])
+	_run(true)
 	for i in 2: await get_tree().process_frame
 	veil.queue_free()
 	_going = false
@@ -117,6 +197,7 @@ func build(place: String) -> void:
 		world = Outdoors.make(place, self)
 		add_child(world)
 		world.build()
+	_hang_board()
 
 ## A door in a wall, or on its own outside. You come out of it on its +z side.
 func door(to: String, at: Vector3, turn: float, alone := false) -> void:
@@ -152,6 +233,9 @@ func door(to: String, at: Vector3, turn: float, alone := false) -> void:
 
 ## Where the k-th person comes in: at the door they came through, a step into the place.
 func _start(k: int) -> Transform3D:
+	if _came == "":          # where you were last time
+		var at: Array = _file.get_value(_id, "at", []) if _id != "" else []
+		if at.size() == 4 and at[0] == here: return Transform3D(Basis(Vector3.UP, at[3]), Vector3(at[1], 0.05 + (world.ground(at[1], at[2]) if world is Outdoors else 0.0), at[2]))
 	if here == "office" and _came == "": return Transform3D(Basis(Vector3.UP, PI), Vector3(0.2 - 0.9 * (k % 5), 0, 2.6))
 	var d := doors[0]
 	for x in doors: if x.get_meta("to") == _came: d = x
@@ -160,39 +244,298 @@ func _start(k: int) -> Transform3D:
 	return t
 
 ## Alone until someone else comes in. What you touch and where you go, they see.
-func _go_online() -> void:
-	set_process(false)
-	set_physics_process(false)
-	set_process_unhandled_input(false)
+func _go_online(carry: String) -> void:
+	_run(false)
 	net.room = self
-	var ui := CanvasLayer.new()
-	var l := Label.new()
-	l.text = "Connecting to the room"
-	l.add_theme_font_size_override("font_size", 24)
-	l.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
-	l.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	ui.add_child(l)
-	add_child(ui)
-	net.add("ball", ball)
-	for i in range(1, loose.size()): net.add("vase_%d" % i, loose[i])
-	for i in chairs.size(): net.add("chair_%d" % i, chairs[i])
+	hud.hint.text = "Connecting to the room"
+	for n in loose + chairs: net.add(n.get_meta("id"), n)
 	net.entered.connect(func():
-		ui.queue_free()
 		var at := _start(net.crowd)
-		me = person(CAST[net._look], "", at.origin, rad_to_deg(at.basis.get_euler().y))
-		me.took.connect(net.claim.bind(true))
-		me.let_go.connect(net.claim.bind(false))
-		me.sat.connect(net.claim.bind(true))
-		me.stood.connect(net.claim.bind(false))
+		_wear(CAST[net._look], at)
 		_player()
-		set_process(true)
-		set_physics_process(true)
-		set_process_unhandled_input(true))
-	add_child(net)
+		_run(true), CONNECT_ONE_SHOT)
+	if net.is_inside_tree(): net.join(carry)
+	else:
+		net.rtc.connect(func(from, kind, payload): if link: link.say("rtc", {"from": from, "kind": kind, "payload": payload}))
+		net.changed.connect(func():
+			hud.team(true)
+			_voices())
+		add_child(net)
+
+func _wear(who: String, at: Transform3D) -> void:
+	me = person(who, "", at.origin, rad_to_deg(at.basis.get_euler().y))
+	me.user = _file.get_meta("user", "")
+	if not net: return
+	me.took.connect(net.claim.bind(true))
+	me.let_go.connect(net.claim.bind(false))
+	me.sat.connect(func(chair):
+		net.claim(chair, true)
+		if chair.has_meta("vehicle") and chair.get_meta("vehicle").seats[0] == chair: net.claim(chair.get_meta("vehicle"), false))
+	me.stood.connect(net.claim.bind(false))
 
 func say_hint(t: String) -> void:
 	_said = t
 	_said_until = Time.get_ticks_msec() + 2000
+
+# ---------------------------------------------------------------- the Gliph app
+
+const QUIET := ["office", "garden", "terminal"]        # people work here: notes, no live voice
+const NOTES := ["office", "garden", "kitchen", "lounge", "beach"]
+
+func _from_app(t: String, d: Dictionary) -> void:
+	if t.begins_with("board") and t != "board_changed" and d.kind != "tasks": return       # the sketch board opens in the app
+	match t:
+		"start":
+			if net: return
+			_id = d.channel.id
+			channel = d.channel.name
+			_encrypted = d.channel.encrypted
+			quiet = d.quiet
+			members = d.members
+			_file.set_meta("user", d.user)
+			_file.set_meta("name", d.name)
+			get_window().title = "room0  #" + channel
+			net = Net.new()
+			net.login = {"url": d.url, "ticket": d.ticket, "channel": _id}
+			net.renew = func(): link.say("ticket")
+			for k in ["tasks"]: link.say("board_load", {"kind": k})
+			var at: Array = _file.get_value(_id, "at", [])
+			var place: String = d.get("place", "")
+			_enter(place if place in PLACES else at[0] if at.size() == 4 and at[0] in PLACES else "office")
+			hud.lines(d.lines)
+			_feed(d.lines)
+		"ticket": if net: net.login.ticket = d.ticket
+		"lines":
+			hud.lines(d.lines)
+			_feed(d.lines)
+		"members":
+			members = d.members
+			hud.team(true)
+		"quiet": quiet = d.on
+		"board":
+			if int(d.rev) < boards.get(d.kind, {}).get("rev", -1): return       # asked for before a save that is done by now
+			boards[d.kind] = d
+			if wall: _hang_board()
+			if hud.panel is Board: hud.panel.loaded(int(d.rev), d.data)
+		"board_changed": if d.kind == "tasks" and d.rev != boards.get(d.kind, {}).get("rev", -1): link.say("board_load", {"kind": d.kind})
+		"board_failed": if hud.panel is Board: hud.panel.failed()
+		"board_saved":
+			if d.rev > boards.get("tasks", {}).get("rev", -1):
+				boards.tasks = {"rev": d.rev, "data": _board_sent}
+				_hang_board()
+			if hud.panel is Board: hud.panel.saved(int(d.rev))
+		"board_not_saved": if hud.panel is Board: hud.panel.not_saved()
+		"board_conflict":
+			boards.tasks = {"rev": d.rev, "data": d.data}
+			_hang_board()
+			if hud.panel is Board: hud.panel.conflict(int(d.rev), d.data)
+		"notes": if d.place == here:
+			notes = d.notes
+			hud.notes(true)
+		"playing":
+			playing = d.id
+			hud.notes(true)
+		"recording": recording = d.secs
+		"voice":
+			voice = d
+			if me: me.in_voice = d.active and here not in QUIET
+			_voices()
+			for p in people: p.talking = p != me and net.others.find_key(p) in d.get("speaking", [])
+		"rtc": net.signal_to(d.to, d.kind, d.payload)
+		"notice": say_hint(d.text)
+		"close": _notification(NOTIFICATION_WM_CLOSE_REQUEST)
+		"front": DisplayServer.window_request_attention()
+
+## What people say in the channel is what runs over the screens in the terminal.
+func _feed(list: Array) -> void:
+	if world and world.has_method("lines") and list: world.lines(list.map(func(r): return "<%s> %s" % [r.who, r.text]) as Array)
+
+func speak(t: String) -> void:
+	me.say(t)
+	if link: link.say("say", {"text": t, "place": here})
+	else: hud.line("you", t)
+
+func heard_here(who: String, t: String) -> void:
+	for p in people: if p != me and p.label == who: p.say(t)
+
+func quiet_please() -> void:
+	if link: link.say("quiet")
+
+## Everyone in the channel, the people in this place first.
+func everyone() -> Array:
+	var out := [{"id": me.user, "name": "you" if not link else _file.get_meta("name", "you"), "place": here, "me": true, "away": me.away}]
+	var had := {me.user: true}
+	for p in people: if p != me and p.label != "":
+		out.append({"id": p.user, "name": p.label, "place": here, "me": false, "away": p.away})
+		had[p.user] = true
+	for m in members: if not had.has(m.id): out.append({"id": m.id, "name": m.name, "place": m.place if m.place in PLACES else "", "me": false, "away": false})
+	out.sort_custom(func(a, b): return [not a.me, a.place == "", a.place != here, a.name] < [not b.me, b.place == "", b.place != here, b.name])
+	return out
+
+func ask_in(r: Dictionary) -> void:
+	link.say("invite", {"who": r.get("id", "")})
+	say_hint("Asked %s in" % r.get("name", "#" + channel))
+
+## Over to a colleague, wherever they are, and a wave.
+func visit(r: Dictionary) -> void:
+	if not hud.close(): return
+	if me.state == "seated":
+		me.stand()
+		while me.state != "stand": await get_tree().physics_frame
+	if r.place != here: await go(r.place)
+	var they: Person = null
+	var until := Time.get_ticks_msec() + 2000
+	while they == null and Time.get_ticks_msec() < until:
+		for p in people: if p != me and (p.user == r.id if r.id != "" else p.label == r.name): they = p
+		await get_tree().physics_frame
+	if they == null: return say_hint(r.name + " just left")
+	var shape := PhysicsShapeQueryParameters3D.new()
+	shape.shape = CapsuleShape3D.new()
+	shape.shape.radius = 0.28
+	shape.shape.height = 1.5
+	shape.collision_mask = 1 | 2 | 8
+	for i in 16:       # the first free spot around them, in front of them if it can be
+		var a: float = they.global_rotation.y + [0, 1, -1, 2, -2, 3, -3, 4][i % 8] * PI / 4
+		var at := they.global_position + Vector3(sin(a), 0, cos(a)) * (1.1 if i < 8 else 1.8)
+		at.y = world.ground(at.x, at.z) if world is Outdoors else 0.0
+		shape.transform.origin = at + Vector3.UP * 0.95
+		if get_world_3d().direct_space_state.intersect_shape(shape, 1): continue
+		me.global_position = at + Vector3.UP * 0.02
+		me.global_rotation.y = a + PI
+		me.velocity = Vector3.ZERO
+		me.reset_physics_interpolation()
+		yaw = me.global_rotation.y - PI
+		return me.gesture("wave")
+
+# ---------------------------------------------------------------- boards and voice
+
+## The board on the wall shows the real one.
+func _hang_board() -> void:
+	if not screens.has("tasks"): return
+	if wall == null:
+		var v := SubViewport.new()
+		v.size = Vector2i(1500, 750)
+		v.disable_3d = true
+		world.add_child(v)
+		wall = Board.new()
+		wall.edit = false
+		wall.size = v.size
+		v.add_child(wall)
+		var m := StandardMaterial3D.new()
+		m.albedo_texture = v.get_texture()
+		m.roughness = 0.25
+		screens.tasks.material_override = m
+	wall.loaded(int(boards.get("tasks", {}).get("rev", 0)), boards.tasks.data if boards.has("tasks") else {} if link else SAMPLE)
+	wall.get_parent().render_target_update_mode = SubViewport.UPDATE_ONCE
+
+var _board_sent := {}
+
+const SAMPLE := {"lanes": [{"title": "To do", "notes": [{"title": "Plan the launch", "color": 0}, {"title": "Order new chairs", "color": 0}]},
+	{"title": "In progress", "notes": [{"title": "Fix the sign-in page", "color": 2}, {"title": "Write the guide", "color": 2}]},
+	{"title": "Done", "notes": [{"title": "New logo", "color": 3}, {"title": "Friday demo", "color": 3}]}]}
+
+## Boards and voice notes are stored as they are, also where the chat is encrypted. Say so once.
+func _warn(then: Callable) -> void:
+	if not _encrypted or _warned: return then.call()
+	hud.ask("Not encrypted", "The chat of this channel is encrypted. Boards and voice notes are not: whoever runs the server can open them.",
+		[["Go on", func():
+			_warned = true
+			then.call()], ["Never mind", func(): pass]])
+
+func open_board() -> void:
+	var b := Board.new()
+	b.alone = link == null
+	b.load_please.connect(func(): link.say("board_load", {"kind": "tasks"}))
+	b.save_please.connect(func(rev, data):     # a copy of its own
+		_board_sent = data        # on the wall once it is saved
+		link.say("board_save", {"kind": "tasks", "rev": rev, "data": data}))
+	b.done.connect(hud.shut)
+	hud.show_panel("board", b)
+	if link: link.say("board_load", {"kind": "tasks"})
+	else: b.loaded(0, SAMPLE.duplicate(true))
+
+func record() -> void:
+	if not link: return say_hint("Voice notes need the Gliph app")
+	if recording >= 0.0: return link.say("note_stop", {"send": true})
+	if here not in NOTES: return say_hint("There is no wall for voice notes here")
+	_warn(func(): link.say("note_record", {"place": here}))
+
+func toggle_voice() -> void:
+	if not link: return say_hint("Voice needs the Gliph app")
+	if here in QUIET: return say_hint("People work in %s. Leave a voice note with R, or talk somewhere else" % PLACES[here])
+	link.say("voice", {"on": not voice.active})
+
+## Who we should be connected to: everyone in the voice of this place.
+func _voices() -> void:
+	if not link or not net or not me: return
+	var peers := []
+	net.voice_first()
+	if me.in_voice: for s in net.others: if net.others[s] and net.others[s].in_voice: peers.append(s)
+	link.say("voice_peers", {"you": net.you, "peers": peers})
+
+func _voice_places() -> void:
+	var at := {}
+	for s in net.others: if net.others[s] and net.others[s].in_voice: at[s] = [net.others[s].global_position.x, net.others[s].global_position.z]
+	var c := cam.global_transform
+	link.say("voice_at", {"me": [me.global_position.x, me.global_position.z, atan2(-c.basis.z.x, -c.basis.z.z)], "peers": at})
+
+# ---------------------------------------------------------------- who you are
+
+## Turns the camera to your face, and the arrow keys change who you are.
+func dress(on: bool, keep := true) -> void:
+	if on:
+		if me.state != "stand" or me.held: return say_hint("Stand up with empty hands first")
+		_was = CAST.find(me.who)
+		yaw = me.global_rotation.y
+		pitch = -0.05
+	else:
+		if not keep: be(_was)
+		else:
+			look = CAST.find(me.who)
+			_file.set_value("me", "look", look)
+			_remember()
+		_was = -1
+		yaw = me.global_rotation.y - PI
+
+func be(i: int) -> void:
+	var old := me
+	var view := [yaw, pitch]
+	var keep := {"in_voice": old.in_voice, "gestures": old.gestures, "last_gesture": old.last_gesture, "saying": old.saying, "said_until": old.said_until}
+	arm.get_parent().remove_child(arm)
+	people.erase(old)
+	_wear(CAST[posmod(i, CAST.size())], old.global_transform)
+	for k in keep: me.set(k, keep[k])
+	me.add_child(arm)
+	cam.make_current()
+	old.queue_free()
+	if net: net._look = CAST.find(me.who)
+	yaw = view[0]
+	pitch = view[1]
+
+func _remember() -> void:
+	if net and link == null: return       # a check with several people in one program
+	if me and _id != "": _file.set_value(_id, "at", [here, me.global_position.x, me.global_position.z, me.global_rotation.y])
+	if "--test" not in args: _file.save("user://room0.cfg")
+
+func _notification(what: int) -> void:
+	match what:
+		NOTIFICATION_WM_CLOSE_REQUEST:
+			if hud and hud.panel is Board and not hud.panel.may_close():
+				hud.panel.done.connect(_leave)
+				return
+			_leave()
+		NOTIFICATION_APPLICATION_FOCUS_OUT: Engine.max_fps = 30        # on all day, next to other work
+		NOTIFICATION_APPLICATION_FOCUS_IN: Engine.max_fps = 0
+
+func _leave() -> void:
+	_remember()
+	get_tree().quit()
+
+## A ball in the face.
+func hit(p: Person, speed: float) -> void:
+	if speed < 3.5 or p.remote or Time.get_ticks_msec() < _ouch: return
+	_ouch = Time.get_ticks_msec() + 1500
+	p.gesture("ouch")
 
 # ---------------------------------------------------------------- the room
 
@@ -206,9 +549,19 @@ func _light() -> void:
 	# the photo was taken at street level; looking a little higher in it puts the office some floors up
 	view.shader.code = """shader_type sky;
 uniform sampler2D photo : source_color, filter_linear, repeat_enable;
+uniform vec3 light : source_color = vec3(1.0);
+uniform float night = 0.0;
 void sky() {
 	vec3 d = normalize(EYEDIR + vec3(0.0, 0.2, 0.0));
 	COLOR = texture(photo, vec2(atan(d.x, -d.z) / TAU, acos(d.y) / PI)).rgb;
+	float bright = max(COLOR.r, max(COLOR.g, COLOR.b));
+	COLOR *= light;
+	// after dark: lamps behind some of the windows across the street
+	vec2 at = vec2(atan(EYEDIR.x, -EYEDIR.z) * 70.0, EYEDIR.y * 95.0);
+	vec2 cell = floor(at), in_cell = fract(at);
+	float lot = fract(sin(dot(cell, vec2(12.99, 78.23))) * 43758.5);
+	float pane = step(0.3, in_cell.x) * step(in_cell.x, 0.75) * step(0.3, in_cell.y) * step(in_cell.y, 0.8);
+	COLOR += night * pane * step(0.9, lot) * step(EYEDIR.y, 0.16) * (1.0 - smoothstep(0.5, 1.2, bright)) * vec3(0.5, 0.32, 0.16) * fract(lot * 91.7);
 }"""
 	view.set_shader_parameter("photo", load("res://mat/view.hdr"))
 	env.sky.sky_material = view
@@ -252,7 +605,9 @@ void sky() {
 		w.position = Vector3(-W / 2 + W / 4 * (i + 0.5), 1.65, -D / 2 + 0.05)
 		w.rotation_degrees.y = 180
 		world.add_child(w)
+		w.add_to_group("window")
 	var probe := ReflectionProbe.new()
+	_day = [view, env, sun, probe]
 	probe.size = Vector3(W, H, D)
 	probe.position = Vector3(0, H / 2, 0)
 	probe.origin_offset = Vector3(0, 0.1, 0)
@@ -261,6 +616,27 @@ void sky() {
 	probe.box_projection = true
 	probe.ambient_mode = ReflectionProbe.AMBIENT_ENVIRONMENT
 	world.add_child(probe)
+	_daylight()
+
+## The light outside the office windows follows the clock. Outdoors every place has its own fixed hour.
+func _daylight() -> void:
+	if here != "office": return
+	var now := Time.get_time_dict_from_system()
+	var h: float = hour if hour >= 0.0 else now.hour + now.minute / 60.0
+	var day := smoothstep(6.0, 9.0, h) * (1.0 - smoothstep(17.0, 20.5, h))
+	var warm := minf(1.0, exp(-pow((h - 7.5) / 1.2, 2.0)) + exp(-pow((h - 18.75) / 1.4, 2.0)))
+	var tint := Color(0.2, 0.23, 0.31).darkened(0.45).lerp(Color.WHITE, day).lerp(Color(1.0, 0.62, 0.38), warm * 0.55)
+	_day[0].set_shader_parameter("light", tint)
+	_day[0].set_shader_parameter("night", 1.0 - smoothstep(0.0, 0.5, day))
+	_day[1].ambient_light_color = Color(0.93, 0.95, 1.0).lerp(Color(1.0, 0.9, 0.78), 1.0 - day)
+	_day[1].ambient_light_energy = lerpf(0.26, 0.55, day)
+	_day[2].light_energy = 3.0 * day
+	_day[2].visible = day > 0.01
+	_day[2].light_color = Color(1.0, 0.93, 0.82).lerp(Color(1.0, 0.6, 0.35), warm)
+	for w in get_tree().get_nodes_in_group("window"):
+		w.light_energy = lerpf(0.12, 1.6, day)
+		w.light_color = Color(0.86, 0.93, 1.0).lerp(Color(1.0, 0.72, 0.5), warm * 0.7)
+	_day[3].position.y = H / 2 + (0.001 if _day[3].position.y == H / 2 else 0.0)     # a probe looks again when it moves
 
 func mat(n: String, size := 2.0, tint := Color.WHITE, rough := 1.0) -> StandardMaterial3D:
 	var key := "%s%s%s%s" % [n, size, tint, rough]
@@ -525,12 +901,14 @@ func thing(n: String, only: String, at: Vector3, grip: float, mass: float) -> Ri
 	b.add_child(cs)
 	at.y += grip if round_one else box_of.size.y / 2
 	b.set_meta("grip", grip)
+	b.set_meta("round", round_one)
 	b.set_meta("home", at)
 	b.contact_monitor = true
 	b.max_contacts_reported = 2
 	b.body_entered.connect(func(o):
 		var v := b.linear_velocity
 		if v.length() > 0.5: Sound.play(b, "bounce", minf(0.0, -22.0 + v.length() * 3.0))
+		if o is Person and not (b.has_meta("last") and b.get_meta("last") == o): hit(o, v.length())
 		# what our ball knocks over is ours too; it was frozen until now, so it gets its push here
 		if net and o is RigidBody3D and net.mine(b) and v.length() > 0.5: net.touch(o, (o.global_position - b.global_position).normalized() * v.length() * b.mass / (b.mass + o.mass)))
 	b.position = at
@@ -539,51 +917,23 @@ func thing(n: String, only: String, at: Vector3, grip: float, mass: float) -> Ri
 	return b
 
 func _board() -> void:
-	var v := SubViewport.new()
-	v.size = Vector2i(1500, 750)
-	v.render_target_update_mode = SubViewport.UPDATE_ONCE
-	world.add_child(v)
-	var bg := ColorRect.new()
-	bg.color = Color(0.97, 0.97, 0.95)
-	bg.size = v.size
-	v.add_child(bg)
-	var cols := {"To do": ["Plan the launch", "Order new chairs"], "Doing": ["Fix the sign-in page", "Write the guide"], "Done": ["New logo", "Friday demo"]}
-	var x := 50
-	for c in cols:
-		var t := Label.new()
-		t.text = c
-		t.position = Vector2(x, 30)
-		t.add_theme_font_size_override("font_size", 54)
-		t.add_theme_color_override("font_color", Color(0.12, 0.14, 0.16))
-		v.add_child(t)
-		var y := 130
-		for i in cols[c]:
-			var card := ColorRect.new()
-			card.color = {"To do": Color(1, 0.86, 0.42), "Doing": Color(0.56, 0.82, 0.95), "Done": Color(0.66, 0.88, 0.6)}[c]
-			card.position = Vector2(x, y)
-			card.size = Vector2(430, 220)
-			v.add_child(card)
-			var l := Label.new()
-			l.text = i
-			l.autowrap_mode = TextServer.AUTOWRAP_WORD
-			l.position = Vector2(26, 26)
-			l.size = Vector2(380, 180)
-			l.add_theme_font_size_override("font_size", 44)
-			l.add_theme_color_override("font_color", Color(0.12, 0.12, 0.12))
-			card.add_child(l)
-			y += 260
-		x += 485
-	var m := StandardMaterial3D.new()
-	m.albedo_texture = v.get_texture()
-	m.roughness = 0.25
 	var q := MeshInstance3D.new()
 	q.mesh = QuadMesh.new()
 	q.mesh.size = Vector2(2.8, 1.4)
-	q.material_override = m
 	q.position = Vector3(W / 2 - 0.045, 1.6, -0.9)
 	q.rotation_degrees.y = -90
 	world.add_child(q)
+	screens.tasks = q
+	landmark("tasks", Vector3(W / 2 - 0.5, 0, -0.9))
 	box(Vector3(0.04, 1.48, 2.88), Vector3(W / 2 - 0.022, 1.6, -0.9), flat(Color(0.7, 0.71, 0.72), 0.3, 0.8), false)
+
+## Something to use with E that is not a thing or a chair: "tv", "fountain", "tasks", "drawing".
+func landmark(kind: String, at: Vector3) -> void:
+	var n := Node3D.new()
+	n.position = at
+	n.set_meta("kind", kind)
+	world.add_child(n)
+	landmarks.append(n)
 
 func _bake_paths() -> void:
 	nav = NavigationRegion3D.new()
@@ -668,26 +1018,22 @@ func _player() -> void:
 	cam.make_current()
 	yaw = me.global_rotation.y - PI
 	pitch = -0.1
-	var ui := CanvasLayer.new()
-	add_child(ui)
-	hint = Label.new()
-	hint.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
-	hint.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	hint.position.y -= 60
-	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	hint.add_theme_font_size_override("font_size", 20)
-	hint.add_theme_constant_override("outline_size", 8)
-	hint.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.55))
-	ui.add_child(hint)
-	dot = Label.new()
-	dot.text = "•"
-	dot.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
-	dot.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	dot.grow_vertical = Control.GROW_DIRECTION_BOTH
-	dot.add_theme_font_size_override("font_size", 28)
-	dot.add_theme_constant_override("outline_size", 6)
-	dot.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.5))
-	ui.add_child(dot)
+
+## Esc undoes the last thing that was opened; everything else waits for the panels.
+func _input(e: InputEvent) -> void:
+	if e is InputEventMouse or e is InputEventKey:
+		_idle = 0.0
+		if me.away: me.away = false
+	if not (e is InputEventKey and e.pressed and not e.echo and e.physical_keycode == KEY_ESCAPE): return
+	get_viewport().set_input_as_handled()
+	if recording >= 0.0: link.say("note_stop", {"send": false})
+	elif hud.input.visible: hud.hush()
+	elif hud.panel: hud.close()
+	elif _was >= 0: dress(false, false)
+	elif me.state == "seated": me.stand()
+	else:
+		me.saying = ""
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 func _unhandled_input(e: InputEvent) -> void:
 	if e is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
@@ -695,22 +1041,45 @@ func _unhandled_input(e: InputEvent) -> void:
 		pitch = clampf(pitch - e.relative.y * 0.0028, -1.1, 0.7)
 	elif e is InputEventMouseButton and e.pressed:
 		if e.button_index == MOUSE_BUTTON_LEFT:
-			if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED: Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+			if hud.busy(): hud.hush() if hud.input.visible else hud.close()
+			elif Input.mouse_mode != Input.MOUSE_MODE_CAPTURED: Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 			elif me.held: me.throw_held(aim())
 		elif e.button_index == MOUSE_BUTTON_WHEEL_UP: arm.spring_length = maxf(0.9, arm.spring_length - 0.25)
 		elif e.button_index == MOUSE_BUTTON_WHEEL_DOWN: arm.spring_length = minf(4.5, arm.spring_length + 0.25)
-	elif e is InputEventKey and e.pressed and not e.echo:
-		if e.physical_keycode == KEY_ESCAPE:
-			if me.state == "seated": me.stand()
-			else: Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-		elif me.state == "seated" and me.seat.has_meta("desk"): me.typing_until = Time.get_ticks_msec() / 1000.0 + 0.8
-		else:
-			match e.physical_keycode:
-				KEY_E: use()
-				KEY_Q: me.drop()
-				KEY_1: me.gesture("wave_01")
-				KEY_2: me.gesture("cheer_01")
-				KEY_3: me.gesture("dancing_cool")
+	elif e is InputEventKey and e.pressed and not e.echo and not e.is_command_or_control_pressed():
+		var k: int = e.physical_keycode
+		if _was >= 0:
+			if k in [KEY_LEFT, KEY_A]: be(CAST.find(me.who) - 1)
+			elif k in [KEY_RIGHT, KEY_D]: be(CAST.find(me.who) + 1)
+			elif k in [KEY_ENTER, KEY_C, KEY_E]: dress(false)
+			return
+		if k in [KEY_ENTER, KEY_KP_ENTER]: return _talk()
+		if me.state == "seated" and me.seat.has_meta("desk") and not hud.busy():
+			me.typing_until = Time.get_ticks_msec() / 1000.0 + 0.8
+			return
+		var i := [KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6].find(k)
+		if i >= 0: return me.gesture(Person.GESTURES.keys()[i])
+		if hud.panel and k not in [KEY_P, KEY_L, KEY_H, KEY_F1]: return
+		match k:
+			KEY_E: use()
+			KEY_Q: me.drop()
+			KEY_SPACE: me.jump = true
+			KEY_T: _talk()
+			KEY_P: hud.team()
+			KEY_L: hud.notes()
+			KEY_H, KEY_F1: hud.help()
+			KEY_C: dress(true)
+			KEY_R: record()
+			KEY_V: toggle_voice()
+			KEY_X: if link and voice.active: link.say("mic")
+			KEY_M:
+				AudioServer.set_bus_mute(0, not AudioServer.is_bus_mute(0))
+				_file.set_value("me", "mute", AudioServer.is_bus_mute(0))
+				_remember()
+
+func _talk() -> void:
+	get_viewport().set_input_as_handled()      # or the T ends up in the line
+	hud.talk()
 
 ## Where a throw goes: the way the camera looks, with a little lift.
 func aim() -> Vector3:
@@ -732,7 +1101,8 @@ func nearest(list: Array[Node3D], reach: float) -> Node3D:
 
 func target() -> Node3D:
 	var free: Array[Node3D] = []
-	for n in loose: if not n.has_meta("holder"): free.append(n)
+	for n in loose: if not n.has_meta("away") and me.held != n: free.append(n)
+	free.append_array(landmarks)
 	for n in chairs: if not n.has_meta("user"): free.append(n)
 	free.append_array(doors)
 	return nearest(free, 1.7)
@@ -743,24 +1113,35 @@ func use() -> void:
 	elif me.held: me.drop()
 	else:
 		var t := target()
-		if t is RigidBody3D: me.grab(t)
+		if t is RigidBody3D: me.grab(t, true)
+		elif t in landmarks: look_at_it(t.get_meta("kind"))
 		elif t in doors: go(t.get_meta("to"))
 		elif t: me.sit(t)
 
+func look_at_it(kind: String) -> void:
+	match kind:
+		"fountain": me.say("ah that was refreshing, water is good for you", 4.0)
+		"tasks": _warn(open_board)
+		"drawing": _warn(link.say.bind("sketch")) if link else say_hint("The sketch board needs the Gliph app")
+		"tv": world.watch()
+
 func _physics_process(delta: float) -> void:
+	var driving: Vehicle = me.seat.get_meta("vehicle") if me.state == "seated" and me.seat.has_meta("vehicle") else null
+	if driving and driving.seats[0] == me.seat and not scripted:
+		driving.drive(Vector2.ZERO if hud.busy() else Vector2(float(Input.is_physical_key_pressed(KEY_D)) - float(Input.is_physical_key_pressed(KEY_A)), float(Input.is_physical_key_pressed(KEY_W)) - float(Input.is_physical_key_pressed(KEY_S))), delta)
 	if not scripted:
 		var v := Vector3.ZERO
-		if me.state in ["stand", "gesture"]:
+		if me.state in ["stand", "gesture"] and not hud.busy() and _was < 0:
 			v = Vector3(float(Input.is_physical_key_pressed(KEY_D)) - float(Input.is_physical_key_pressed(KEY_A)), 0, float(Input.is_physical_key_pressed(KEY_S)) - float(Input.is_physical_key_pressed(KEY_W)))
 		me.wish = Basis(Vector3.UP, yaw) * v
 		me.running = Input.is_physical_key_pressed(KEY_SHIFT)
 	# a ball on a floor slows down and stops; the engine would let it roll for ever
-	if not ball.freeze and not ball.sleeping and ball.get_contact_count() > 0 and ball.linear_velocity.length() < 0.5:
-		ball.linear_velocity *= 1.0 - 1.5 * delta
-		ball.angular_velocity *= 1.0 - 1.5 * delta
-		if ball.linear_velocity.length() < 0.08: ball.sleeping = true
+	for b in loose: if b.get_meta("round") and not b.freeze and not b.sleeping and b.get_contact_count() > 0 and b.linear_velocity.length() < 0.5:
+		b.linear_velocity *= 1.0 - 1.5 * delta
+		b.angular_velocity *= 1.0 - 1.5 * delta
+		if b.linear_velocity.length() < 0.08: b.sleeping = true
 	for b in loose:   # anything that still gets out of the room comes back
-		if not b.has_meta("holder") and (b.global_position.y < -8.0 or world is Outdoors and world.lost(b.global_position)):
+		if not b.has_meta("holder") and not b.has_meta("away") and (b.global_position.y < -8.0 or world is Outdoors and world.lost(b.global_position)):
 			if net and b.get_meta("owner") == "": net.touch(b)     # left there by someone who is gone
 			if net and not net.mine(b): continue
 			b.linear_velocity = Vector3.ZERO
@@ -784,27 +1165,47 @@ func _physics_process(delta: float) -> void:
 func _process(delta: float) -> void:
 	var at := me.get_global_transform_interpolated().origin
 	eye = lerpf(eye, 1.2 if me.state in ["sitting_down", "seated", "rolling_out"] else 1.55, 1.0 - exp(-4.0 * delta))
-	dot.visible = me.held != null
+	hud.dot.visible = me.held != null and not hud.busy()
+	me.writing = hud.input.visible
+	_idle += delta
+	_minute -= delta
+	if _minute < 0.0:
+		_minute = 60.0
+		_daylight()
+	if _idle > 600.0 or DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_MINIMIZED: me.away = true
+	_tick -= delta
+	if voice.active and me.in_voice and _tick < 0.0:
+		_tick = 0.15
+		_voice_places()
 	arm.global_position = at + Vector3.UP * eye + Basis(Vector3.UP, yaw) * Vector3(0.35, 0, 0)
 	arm.global_rotation = Vector3(pitch, yaw, 0)
 	# people look at whoever is near, and at a ball in the air
 	for p in people:
 		var target := Vector3.INF
 		if p.always_typing: pass
-		elif ball.linear_velocity.length() > 2.5 and not ball.has_meta("holder"): target = ball.global_position
+		elif ball and ball.linear_velocity.length() > 2.5 and not ball.has_meta("holder"): target = ball.global_position
 		elif p != me and p.global_position.distance_to(me.global_position) < 2.5: target = me.global_position + Vector3.UP * 1.6
 		if target != Vector3.INF and (p.global_basis.z).dot((target - p.global_position).normalized()) < -0.1: target = Vector3.INF
 		p.hands.look = target
-	if net and net.you == "": hint.text = "Connection lost. Trying again."
-	elif Time.get_ticks_msec() < _said_until: hint.text = _said
-	elif me.state == "seated" and me.seat.has_meta("desk"): hint.text = "Type on your keyboard    Esc  stand up"
-	elif me.state == "seated": hint.text = "E  stand up"
-	elif me.held and nearest(doors, 1.7): hint.text = "Click  throw    E  go to " + PLACES[nearest(doors, 1.7).get_meta("to")]
-	elif me.held: hint.text = "Click  throw    E  put down"
-	elif me.state == "stand" and target() in doors: hint.text = "E  go to " + PLACES[target().get_meta("to")]
-	elif me.state == "stand" and target(): hint.text = "E  pick up" if target() is RigidBody3D else "E  sit down"
-	elif Input.mouse_mode != Input.MOUSE_MODE_CAPTURED: hint.text = "Click to play    WASD  walk    Shift  run    1 2 3  wave, cheer, dance"
-	else: hint.text = ""
+	hud.hint.text = _hint()
+
+func _hint() -> String:
+	if net and net.you == "": return "Connection lost. Trying again."
+	if Time.get_ticks_msec() < _said_until: return _said
+	if hud.busy(): return ""
+	if _was >= 0: return "A  D  someone else    Enter  this is me    Esc  as I was"
+	if me.state == "seated":
+		if me.seat.has_meta("desk"): return "Type on your keyboard    Enter  talk    Esc  stand up"
+		if me.seat.has_meta("vehicle"): return ("WASD  %s    " % ("row" if here == "sea" else "drive") if me.seat.get_meta("vehicle").seats[0] == me.seat else "") + "E  get out"
+		return "E  " + {"": "stand up", "lie": "get up", "perch": "climb down"}[me.pose()]
+	if me.held: return "Click  throw    E  " + ("go to " + PLACES[nearest(doors, 1.7).get_meta("to")] if nearest(doors, 1.7) else "put down")
+	var t := target() if me.state == "stand" else null
+	if t in doors: return "E  go to " + PLACES[t.get_meta("to")]
+	if t in landmarks: return "E  " + {"tv": "watch TV", "fountain": "drink from the fountain", "tasks": "open the This week board", "drawing": "open the sketch board"}[t.get_meta("kind")]
+	if t is RigidBody3D: return "E  steal it" if t.has_meta("holder") else "E  pick up"
+	if t: return "E  " + ("row" if here == "sea" else "drive" if here == "dunes" else "get in") if t.has_meta("vehicle") else "E  " + {"": "sit down", "lie": "lie down", "perch": "climb the tree"}[t.get_meta("pose", "")]
+	if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED: return "Click to play    WASD  walk    T  talk    H  all keys"
+	return ""
 
 # ---------------------------------------------------------------- checks
 
@@ -820,8 +1221,7 @@ func key(code: Key, down: bool) -> void:
 
 func _shots(dir: String) -> void:
 	scripted = true
-	hint.visible = false
-	dot.visible = false
+	hud.visible = false
 	if here != "office":
 		await _shots_outside(dir)
 		return

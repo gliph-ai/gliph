@@ -262,6 +262,7 @@ CREATE TABLE IF NOT EXISTS room_boards (
   kind       TEXT NOT NULL,                  -- tasks | drawing
   data       TEXT NOT NULL DEFAULT '{}',
   updated_at TEXT NOT NULL,
+  rev        INTEGER NOT NULL DEFAULT 0,     -- counts saves; a save names the one it changes
   PRIMARY KEY (channel_id, kind)
 );
 

@@ -32,17 +32,46 @@ type Conn struct {
 	// for /status and nothing else.
 	client string
 	out    chan Frame
-	once   sync.Once
+	mu     sync.RWMutex // a sender may still hold a connection that is closing
+	closed bool
 }
 
 func (c *Conn) Send(f Frame) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.closed {
+		return
+	}
 	select {
 	case c.out <- f:
 	default: // ponytail: slow client drops frames rather than stalling the hub; it re-syncs by cursor on reconnect.
 	}
 }
 
-func (c *Conn) close() { c.once.Do(func() { close(c.out) }) }
+// write sends what is queued until the connection ends.
+func (c *Conn) write(ctx context.Context) {
+	for f := range c.out {
+		b, err := json.Marshal(f)
+		if err != nil {
+			continue
+		}
+		wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		err = c.ws.Write(wctx, websocket.MessageText, b)
+		cancel()
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (c *Conn) close() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.closed {
+		c.closed = true
+		close(c.out)
+	}
+}
 
 type Server struct {
 	St  *Store
@@ -82,8 +111,12 @@ type Server struct {
 	// The Godot room0's relay: who is where and who runs which object, in
 	// memory only. See game.go.
 	gameMu     sync.Mutex
+	gameConns  map[*Conn]bool // every game socket, in a place or not
+	gameWatch  time.Duration  // how often an open game is asked whether it may still be open
 	gameSeats  map[*Conn]*gameSeat
 	gamePlaces map[string]*gamePlace
+	// What a running game signs in with, instead of the account's token.
+	gameTickets map[string]*gameTicket
 
 	// Channels whose member lists owe their online members a refresh, flushed
 	// together after presenceDelay. See presence.go.
@@ -126,9 +159,11 @@ func NewServer(st *Store, name string) *Server {
 		blobCalls:  map[string]chan blobReply{},
 		roomJoined: map[*Conn]map[string]*roomSeat{},
 		roomSince:  map[string]string{},
+		gameWatch:  10 * time.Second,
+		gameConns:  map[*Conn]bool{},
 		gameSeats:  map[*Conn]*gameSeat{},
-		gamePlaces: map[string]*gamePlace{},
-		Name:       name, UploadMax: 1 << 30, UploadTTL: 7 * 24 * time.Hour, Limits: NewLimits(),
+		gamePlaces: map[string]*gamePlace{}, gameTickets: map[string]*gameTicket{},
+		Name: name, UploadMax: 1 << 30, UploadTTL: 7 * 24 * time.Hour, Limits: NewLimits(),
 		Mail: noMail{}}
 	registerBuiltins(s.Reg)
 	registerBlobCommands(s.Reg)
@@ -723,20 +758,7 @@ func (s *Server) serveConn(ctx context.Context, ws *websocket.Conn, u *User, cli
 	}
 	defer s.removeConn(c)
 
-	go func() {
-		for f := range c.out {
-			b, err := json.Marshal(f)
-			if err != nil {
-				continue
-			}
-			wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			err = ws.Write(wctx, websocket.MessageText, b)
-			cancel()
-			if err != nil {
-				return
-			}
-		}
-	}()
+	go c.write(ctx)
 
 	c.Send(Frame{T: "hello", D: map[string]any{
 		"first":    first,

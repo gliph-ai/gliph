@@ -239,6 +239,7 @@ func (s *Server) handleRoomFrame(c *Conn, typ string, raw json.RawMessage) bool 
 		if s.roomUnmark(c, d.Channel) {
 			s.roomBroadcast(d.Channel, map[string]any{
 				"channel": d.Channel, "type": "leave", "user_id": c.user.ID})
+			s.roomChanged(d.Channel) // they may still be in the game
 		}
 		return true
 	}
@@ -377,10 +378,17 @@ func (s *Server) roomSit(c *Conn, cid, room string, voice bool) {
 // ponytail: a scan of every seated conn per call, which is nothing while a
 // server holds hundreds of sockets. Index by channel if that stops being true.
 func (s *Server) roomOccupants(cid string) ([]roomOccupant, string) {
+	playing := s.gameOccupants(cid)
 	s.roomMu.Lock()
 	defer s.roomMu.Unlock()
 	var out []roomOccupant
 	seen := map[string]bool{}
+	for _, o := range playing {
+		if !seen[o.UserID] {
+			seen[o.UserID] = true
+			out = append(out, o)
+		}
+	}
 	for c, rooms := range s.roomJoined {
 		seat := rooms[cid]
 		if seat == nil || seen[c.user.ID] {
@@ -391,12 +399,24 @@ func (s *Server) roomOccupants(cid string) ([]roomOccupant, string) {
 			Room: seat.Room, Voice: seat.Voice})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, s.roomSince[cid]
+	since := s.roomSince[cid]
+	if since == "" && len(out) > 0 { // only the game is running: it has no clock of its own
+		since = now()
+		s.roomSince[cid] = since
+	} else if len(out) == 0 {
+		delete(s.roomSince, cid)
+	}
+	return out, since
 }
 
 // roomSeatOf answers where a user is standing, for the invite that names a
 // room to spawn in. Empty when they are not in that channel's room at all.
 func (s *Server) roomSeatOf(uid, cid string) string {
+	for _, o := range s.gameOccupants(cid) {
+		if o.UserID == uid {
+			return o.Room
+		}
+	}
 	s.roomMu.Lock()
 	defer s.roomMu.Unlock()
 	for c, rooms := range s.roomJoined {
@@ -410,6 +430,7 @@ func (s *Server) roomSeatOf(uid, cid string) string {
 // roomForget drops a seat and, when it was the last one, forgets when the room
 // started. Caller holds nothing; this takes roomMu itself.
 func (s *Server) roomForget(cid string) {
+	playing := s.gameOccupants(cid)
 	s.roomMu.Lock()
 	defer s.roomMu.Unlock()
 	for _, rooms := range s.roomJoined {
@@ -417,7 +438,9 @@ func (s *Server) roomForget(cid string) {
 			return // somebody is still standing there
 		}
 	}
-	delete(s.roomSince, cid)
+	if len(playing) == 0 {
+		delete(s.roomSince, cid)
+	}
 }
 
 // roomUnmark forgets that conn stood in cid's room; reports whether it did.
@@ -444,6 +467,7 @@ func (s *Server) roomDisconnect(c *Conn) {
 		s.roomForget(cid)
 		s.roomBroadcast(cid, map[string]any{
 			"channel": cid, "type": "leave", "user_id": c.user.ID})
+		s.roomChanged(cid)
 	}
 }
 
@@ -453,10 +477,11 @@ type RoomBoard struct {
 	Kind    string
 	Data    json.RawMessage
 	Updated string
+	Rev     int64 // counts saves; 0 is a board nobody saved yet
 }
 
 func (b *RoomBoard) view() map[string]any {
-	return map[string]any{"kind": b.Kind, "data": b.Data, "updated_at": b.Updated}
+	return map[string]any{"kind": b.Kind, "data": b.Data, "updated_at": b.Updated, "rev": b.Rev}
 }
 
 // RoomBoardFor returns the stored board, or an empty one — a board that was
@@ -464,8 +489,8 @@ func (b *RoomBoard) view() map[string]any {
 func (s *Store) RoomBoardFor(cid, kind string) (*RoomBoard, error) {
 	b := &RoomBoard{Kind: kind, Data: json.RawMessage("{}")}
 	var data string
-	err := s.db.QueryRow(`SELECT data, updated_at FROM room_boards WHERE channel_id=? AND kind=?`,
-		cid, kind).Scan(&data, &b.Updated)
+	err := s.db.QueryRow(`SELECT data, updated_at, rev FROM room_boards WHERE channel_id=? AND kind=?`,
+		cid, kind).Scan(&data, &b.Updated, &b.Rev)
 	if errors.Is(err, sql.ErrNoRows) {
 		return b, nil
 	}
@@ -476,12 +501,21 @@ func (s *Store) RoomBoardFor(cid, kind string) (*RoomBoard, error) {
 	return b, nil
 }
 
-func (s *Store) SetRoomBoard(cid, kind string, data []byte) (*RoomBoard, error) {
+// SetRoomBoard saves over revision `rev` and no other: ok is false when someone
+// else saved since. One statement, so two saves at once cannot both win.
+func (s *Store) SetRoomBoard(cid, kind string, data []byte, rev int64) (b *RoomBoard, ok bool, err error) {
 	at := now()
-	_, err := s.db.Exec(`INSERT INTO room_boards(channel_id,kind,data,updated_at) VALUES(?,?,?,?)
-	  ON CONFLICT(channel_id,kind) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at`,
-		cid, kind, string(data), at)
-	return &RoomBoard{Kind: kind, Data: data, Updated: at}, err
+	q, args := `UPDATE room_boards SET data=?, updated_at=?, rev=rev+1 WHERE channel_id=? AND kind=? AND rev=?`, []any{string(data), at, cid, kind, rev}
+	if rev == 0 {
+		q, args = `INSERT INTO room_boards(channel_id,kind,data,updated_at,rev) VALUES(?,?,?,?,1)
+	  ON CONFLICT(channel_id,kind) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at, rev=1 WHERE room_boards.rev=0`, []any{cid, kind, string(data), at}
+	}
+	res, err := s.db.Exec(q, args...)
+	if err != nil {
+		return nil, false, err
+	}
+	n, err := res.RowsAffected()
+	return &RoomBoard{Kind: kind, Data: data, Updated: at, Rev: rev + 1}, n == 1, err
 }
 
 // ---- store: voice notes ----
@@ -624,16 +658,22 @@ func (s *Server) roomRoutes(mux *http.ServeMux) {
 			fail(w, 400, "kind must be one of: "+strings.Join(roomBoardKinds, ", "))
 			return
 		}
-		if member(w, r, cid) == nil {
+		u := member(w, r, cid)
+		if u == nil {
 			return
 		}
 		var d struct {
 			Data json.RawMessage `json:"data"`
+			Rev  *int64          `json:"rev"`
 		}
 		// The read cap leaves headroom over the board cap so a document just
 		// over the line gets the honest 413 below, not a truncation parse error.
 		if err := json.NewDecoder(io.LimitReader(r.Body, roomBoardMax+(64<<10))).Decode(&d); err != nil {
-			fail(w, 400, "body must be JSON: {\"data\":{...}}")
+			fail(w, 400, "body must be JSON: {\"rev\":1,\"data\":{...}}")
+			return
+		}
+		if d.Rev == nil || *d.Rev < 0 {
+			fail(w, 400, "rev must be the revision you loaded")
 			return
 		}
 		data := bytes.TrimSpace(d.Data)
@@ -645,11 +685,20 @@ func (s *Server) roomRoutes(mux *http.ServeMux) {
 			fail(w, 413, fmt.Sprintf("board too large — max %d bytes", roomBoardMax))
 			return
 		}
-		b, err := s.St.SetRoomBoard(cid, kind, data)
+		b, ok, err := s.St.SetRoomBoard(cid, kind, data, *d.Rev)
 		if err != nil {
 			fail(w, 500, err.Error())
 			return
 		}
+		if !ok { // the team's version, so the person can choose
+			if b, err = s.St.RoomBoardFor(cid, kind); err != nil {
+				fail(w, 500, err.Error())
+				return
+			}
+			writeJSON(w, 409, map[string]any{"error": "someone else saved this board", "board": b.view()})
+			return
+		}
+		s.roomBroadcast(cid, map[string]any{"channel": cid, "type": "board", "user_id": u.ID, "kind": kind, "rev": b.Rev})
 		writeJSON(w, 200, map[string]any{"board": b.view()})
 	})
 

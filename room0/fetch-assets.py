@@ -10,7 +10,7 @@ ROCKETBOX = "https://raw.githubusercontent.com/microsoft/Microsoft-Rocketbox/mas
 TREE = "https://api.github.com/repos/microsoft/Microsoft-Rocketbox/git/trees/master?recursive=1"
 PEOPLE = "Male_Adult_08 Male_Adult_04 Male_Adult_13 Male_Adult_15 Female_Adult_05 Female_Adult_06 Female_Adult_09 Business_Female_01".split()
 MOVES = ["static/%s_idle_breathe_01", "static/%s_idle_look_around_01", "static/%s_sit_table_idle_neutral_01", "static/%s_sit_chair_idle_neutral_01",
-         "static/%s_wave_01", "static/%s_gestic_talk_neutral_01", "static/%s_gestic_talk_relaxed_01", "static/%s_cheer_01", "static/%s_dancing_cool",
+         "static/%s_wave_01", "static/%s_gestic_talk_neutral_01", "static/%s_gestic_talk_relaxed_01", "static/%s_cheer_01", "static/%s_dancing_cool", "static/%s_gestic_laugh_loud", "static/%s_gestic_listen_accept_01",
          "xy/%s_walk_neutral_01", "xy/%s_run_neutral_01", "xyz/%s_sit_down_chair_01", "xyz/%s_sit_stand_up_chair_01"]
 PROPS = """modern_arm_chair_01 sofa_02 mid_century_lounge_chair modern_coffee_table_01 potted_plant_01 potted_plant_02 potted_plant_04 desk_lamp_arm_01
  steel_frame_shelves_03 book_encyclopedia_set_01 wall_clock football hanging_picture_frame_01 modern_wooden_cabinet ceramic_vase_01

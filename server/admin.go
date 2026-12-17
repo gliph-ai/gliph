@@ -654,6 +654,7 @@ func (s *Server) dropAll() {
 		list = append(list, cs...)
 	}
 	s.mu.RUnlock()
+	list = append(list, s.gameSockets("")...)
 	for _, c := range list {
 		if c.ws != nil {
 			c.ws.CloseNow()
@@ -671,6 +672,7 @@ func (s *Server) dropConns(uid string) {
 	s.mu.RLock()
 	list := append([]*Conn(nil), s.conns[uid]...)
 	s.mu.RUnlock()
+	list = append(list, s.gameSockets(uid)...)
 	for _, c := range list {
 		if c.ws != nil {
 			// CloseNow, not Close: a writer goroutine may be mid-Write, and this

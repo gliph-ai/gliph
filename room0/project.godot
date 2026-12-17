@@ -5,6 +5,11 @@ config/name="room0"
 run/main_scene="res://main.tscn"
 config/features=PackedStringArray("4.8", "Forward Plus")
 
+[debug]
+; what people say goes over our output, and must not end up in a file
+file_logging/enable_file_logging=false
+file_logging/enable_file_logging.pc=false
+
 [display]
 window/size/viewport_width=1600
 window/size/viewport_height=900

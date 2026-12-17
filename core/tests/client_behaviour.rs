@@ -1343,7 +1343,7 @@ fn a_quiet_line_leaves_the_stream_and_stays_in_the_room() {
 #[test]
 fn a_room_line_carries_its_room_and_quiet_carries_itself() {
     let mut c = seated();
-    let fx = c.send_room_message("east wall now", "office");
+    let fx = c.send_room_message("c_1", "east wall now", "office");
     let f = &sent_msg(&fx);
     assert_eq!(f["t"], "message.send");
     assert_eq!(f["d"]["room"], "office");
@@ -1351,13 +1351,23 @@ fn a_room_line_carries_its_room_and_quiet_carries_itself() {
 
     // the server asks, the client decides, and nobody else hears about it
     c.handle_frame(&json!({"t":"room.quiet","d":{"channel":"c_1"}}).to_string(), NOW);
-    let fx = c.send_room_message("between us", "office");
+    let fx = c.send_room_message("c_1", "between us", "office");
     assert_eq!(sent_msg(&fx)["d"]["quiet"], true);
     assert!(sent_types(&fx).iter().all(|t| t == "message.send"), "quiet told the server");
 
     // and it is off the moment it is asked again
     c.handle_frame(&json!({"t":"room.quiet","d":{"channel":"c_1"}}).to_string(), NOW);
-    assert_eq!(sent(&c.send_room_message("out loud", "office"))[0]["d"]["quiet"], false);
+    assert_eq!(sent(&c.send_room_message("c_1", "out loud", "office"))[0]["d"]["quiet"], false);
+
+    // a line for another channel than the open one goes there, and leaves the
+    // reply being written alone
+    c.set_reply("e_1");
+    let waiting = c.reply_display();
+    let f = sent_msg(&c.send_room_message("c_2", "over here", "office"));
+    assert_eq!(f["d"]["channel"], "c_2");
+    assert_eq!(f["d"]["reply_to"], "");
+    assert_eq!(c.reply_display(), waiting);
+    c.set_reply("");
 
     // a line typed in the channel window is never marked
     assert_eq!(sent(&c.send_message("plain"))[0]["d"]["room"], "");

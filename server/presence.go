@@ -20,14 +20,24 @@ const presenceDelay = 500 * time.Millisecond
 // not an arrival.
 func (s *Server) pushPresence(uid string) {
 	chans := s.userChannels(uid)
+	ids := make([]string, len(chans))
+	for i, ch := range chans {
+		ids[i] = ch.ID
+	}
+	s.roomChanged(ids...)
+}
+
+// roomChanged does the same for channels: their member lists, or who is in
+// their game, look different now. It only notes it, so it is safe under a lock.
+func (s *Server) roomChanged(cids ...string) {
 	s.presMu.Lock()
 	defer s.presMu.Unlock()
 	if s.presDirty == nil {
 		s.presDirty = map[string]bool{}
 		time.AfterFunc(presenceDelay, s.flushPresence)
 	}
-	for _, ch := range chans {
-		s.presDirty[ch.ID] = true
+	for _, cid := range cids {
+		s.presDirty[cid] = true
 	}
 }
 

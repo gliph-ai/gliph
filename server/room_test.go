@@ -388,7 +388,7 @@ func TestRoomBoardUpsertAndCaps(t *testing.T) {
 
 	// save, read back, overwrite
 	for i, data := range []string{`{"items":["a"]}`, `{"items":["a","b"]}`} {
-		w = roomReq(h, "PUT", url, toks["robin"], []byte(`{"data":`+data+`}`), "application/json")
+		w = roomReq(h, "PUT", url, toks["robin"], []byte(fmt.Sprintf(`{"rev":%d,"data":%s}`, i, data)), "application/json")
 		if w.Code != 200 {
 			t.Fatalf("put %d: %d %s", i, w.Code, w.Body)
 		}
@@ -399,13 +399,24 @@ func TestRoomBoardUpsertAndCaps(t *testing.T) {
 		t.Fatalf("board after upsert = %s", w.Body)
 	}
 
+	// a save over an older version is refused, and answers with the newer one
+	for _, rev := range []string{"0", "1", "3"} {
+		w = roomReq(h, "PUT", url, toks["dana"], []byte(`{"rev":`+rev+`,"data":{}}`), "application/json")
+		if w.Code != 409 || !strings.Contains(w.Body.String(), `"b"`) || !strings.Contains(w.Body.String(), `"rev":2`) {
+			t.Fatalf("save over revision %s: %d %s", rev, w.Code, w.Body)
+		}
+	}
+	if w = roomReq(h, "PUT", url, toks["dana"], []byte(`{"data":{}}`), "application/json"); w.Code != 400 {
+		t.Fatalf("a save that names no revision: %d", w.Code)
+	}
+
 	// data must be a JSON object
-	w = roomReq(h, "PUT", url, toks["robin"], []byte(`{"data":[1,2]}`), "application/json")
+	w = roomReq(h, "PUT", url, toks["robin"], []byte(`{"rev":2,"data":[1,2]}`), "application/json")
 	if w.Code != 400 {
 		t.Fatalf("array data: %d", w.Code)
 	}
 	// a board just over the cap is refused with an honest 413
-	big := `{"data":{"blob":"` + strings.Repeat("a", roomBoardMax) + `"}}`
+	big := `{"rev":2,"data":{"blob":"` + strings.Repeat("a", roomBoardMax) + `"}}`
 	w = roomReq(h, "PUT", url, toks["robin"], []byte(big), "application/json")
 	if w.Code != 413 {
 		t.Fatalf("oversized board: %d", w.Code)

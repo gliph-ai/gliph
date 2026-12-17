@@ -49,7 +49,7 @@ func errorReporting(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// A socket is one request for hours: as a trace it is noise. Panics in
 		// it still reach net/http's own recover and the log.
-		if r.URL.Path == "/ws" || r.URL.Path == "/plugin" {
+		if r.URL.Path == "/ws" || r.URL.Path == "/plugin" || r.URL.Path == "/api/game/socket" {
 			h.ServeHTTP(w, r)
 			return
 		}

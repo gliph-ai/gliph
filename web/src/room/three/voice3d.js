@@ -92,6 +92,9 @@ export function createVoiceChat({ getSelfKey, sendSignal, onState, onNotice }) {
       panner.maxDistance = 40;
       const gain = ctx.createGain();
       src.connect(panner).connect(gain).connect(ctx.destination);
+      c.meter = ctx.createAnalyser();
+      c.meter.fftSize = 512;
+      src.connect(c.meter);
       c.panner = panner;
       c.gain = gain;
       if (c.pos) setPannerPos(panner, c.pos.x, c.pos.z);
@@ -106,7 +109,7 @@ export function createVoiceChat({ getSelfKey, sendSignal, onState, onNotice }) {
     let c = conns.get(uid);
     if (c) return c;
     const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
-    c = { uid, pc, audioEl: null, panner: null, gain: null, pos: null, pending: [] };
+    c = { uid, pc, audioEl: null, panner: null, gain: null, pos: null, pending: [], born: Date.now() };
     conns.set(uid, c);
     for (const track of localStream.getTracks()) pc.addTrack(track, localStream);
     pc.onicecandidate = (e) => {
@@ -183,6 +186,16 @@ export function createVoiceChat({ getSelfKey, sendSignal, onState, onNotice }) {
   return {
     isActive: () => active,
 
+    // Who can be heard this very moment.
+    speaking() {
+      const buf = new Uint8Array(512);
+      return [...conns.values()].filter((c) => {
+        if (!c.meter) return false;
+        c.meter.getByteTimeDomainData(buf);
+        return buf.some((v) => Math.abs(v - 128) > 4);
+      }).map((c) => c.uid);
+    },
+
     async join() {
       if (active) return true;
       const seq = ++joinSeq;
@@ -235,6 +248,9 @@ export function createVoiceChat({ getSelfKey, sendSignal, onState, onNotice }) {
       const me = getSelfKey();
       if (!me) return;
       for (const uid of desired) {
+        // An offer that nobody answered: start over.
+        const c = conns.get(uid);
+        if (c && me < uid && ['new', 'connecting'].includes(c.pc.connectionState) && Date.now() - c.born > 10_000) dropConn(uid);
         if (!conns.has(uid) && me < uid) initiate(uid);
       }
     },

@@ -2,10 +2,15 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 )
 
 // gameFrames pulls out the game frames, as the plain JSON a client would see.
@@ -356,4 +361,222 @@ func TestGamePlacesAreApart(t *testing.T) {
 	if s.gamePlaces[gameKey(cid, "garden")] == nil {
 		t.Fatal("asking for a place that does not exist put them out")
 	}
+}
+
+func TestGameStealingTakesSomeoneWithinReach(t *testing.T) {
+	s, cid, dc, rc, _, rs := gamePair(t)
+	pose := func(c *Conn, x float64) {
+		gameDo(t, s, c, "game.send", cid, map[string]any{"s": map[string]any{"p": []float64{x, 0, 0}}})
+	}
+	pose(dc, 0)
+	pose(rc, 5)
+	gameDo(t, s, dc, "game.claim", cid, map[string]any{"id": "ball", "body": body(0, false), "hold": true})
+	gameDo(t, s, dc, "game.claim", cid, map[string]any{"id": "chair_0", "body": body(0, true), "hold": true})
+	steal := func(id string) {
+		gameDo(t, s, rc, "game.claim", cid, map[string]any{"id": id, "body": body(0, false), "hold": true, "steal": true})
+	}
+	drain(rc)
+	steal("ball")
+	if len(gameFrames(t, rc, "game.refused")) != 1 {
+		t.Fatal("took the ball from across the room")
+	}
+	pose(rc, 1)
+	steal("chair_0")
+	if len(gameFrames(t, rc, "game.refused")) != 1 {
+		t.Fatal("took the chair from under someone")
+	}
+	steal("ball")
+	if h := s.gamePlaces[gameKey(cid, "office")].things["ball"].Holder; h != rs {
+		t.Fatalf("the ball is with %q", h)
+	}
+}
+
+func TestGameThingsGoThroughDoorsAndComeBack(t *testing.T) {
+	s, cid, dc, rc, _, _ := gamePair(t)
+	in := func(place string) map[string]*gameThing {
+		if p := s.gamePlaces[gameKey(cid, place)]; p != nil {
+			return p.things
+		}
+		return nil
+	}
+	gameDo(t, s, dc, "game.claim", cid, map[string]any{"id": "ball", "body": body(0, false), "hold": true})
+	drain(dc)
+	gameDo(t, s, dc, "game.join", cid, map[string]any{"place": "garden", "carry": "ball"})
+	st := gameFrames(t, dc, "game.state")[0]
+	if o, h, _ := gameThingOf(map[string]any{"thing": st["things"].([]any)[0]}); o != st["you"] || h != st["you"] || in("garden")["office.ball"] == nil {
+		t.Fatalf("the ball did not come along: %v", st["things"])
+	}
+	if in("office")["ball"].Place != "garden" {
+		t.Fatal("the office thinks it still has its ball")
+	}
+	gameDo(t, s, rc, "game.claim", cid, map[string]any{"id": "ball", "body": body(0, false)})
+	if len(gameFrames(t, rc, "game.refused")) != 1 {
+		t.Fatal("someone in the office kicked a ball that is in the garden")
+	}
+	// on to the beach, and the office hears where it is now
+	gameDo(t, s, dc, "game.join", cid, map[string]any{"place": "beach", "carry": "office.ball"})
+	if in("garden") != nil || in("beach")["office.ball"] == nil || in("office")["ball"].Place != "beach" {
+		t.Fatal("the ball got lost between garden and beach")
+	}
+	// the office empties and opens again: its ball is still out
+	gameDo(t, s, rc, "game.leave", cid, map[string]any{})
+	gameEnter(t, s, rc, cid)
+	if b := in("office")["ball"]; b == nil || b.Place != "beach" {
+		t.Fatalf("a fresh office has a second ball: %v", b)
+	}
+	// the last one leaves the beach: the ball goes home
+	drain(rc)
+	gameDo(t, s, dc, "game.leave", cid, map[string]any{})
+	if e := gameFrames(t, rc, "game.event"); len(e) != 1 || e[0]["type"] != "home" || e[0]["id"] != "ball" || in("office")["ball"] != nil {
+		t.Fatalf("the ball is not home: %v", e)
+	}
+	// carried out and back in by hand, and a chair stays where it is
+	gameDo(t, s, rc, "game.claim", cid, map[string]any{"id": "vase_1", "body": body(0, false), "hold": true})
+	gameDo(t, s, rc, "game.join", cid, map[string]any{"place": "garden", "carry": "vase_1"})
+	gameDo(t, s, rc, "game.join", cid, map[string]any{"place": "office", "carry": "office.vase_1"})
+	if v := in("office")["vase_1"]; v == nil || v.Place != "" || v.Holder == "" || len(in("office")) != 1 {
+		t.Fatalf("brought back: %v", in("office"))
+	}
+	gameDo(t, s, rc, "game.claim", cid, map[string]any{"id": "chair_1", "body": body(0, true), "hold": true})
+	gameDo(t, s, rc, "game.join", cid, map[string]any{"place": "garden", "carry": "chair_1"})
+	if len(in("garden")) != 0 {
+		t.Fatal("someone walked out with a chair")
+	}
+}
+
+func TestGameThingsMoveUnheardByTheRemoved(t *testing.T) {
+	s, cid, dc, rc, _, _ := gamePair(t)
+	gameDo(t, s, dc, "game.claim", cid, map[string]any{"id": "ball", "body": body(0, false), "hold": true})
+	s.St.Leave(cid, rc.user.ID)
+	drain(rc)
+	gameDo(t, s, dc, "game.join", cid, map[string]any{"place": "garden", "carry": "ball"})
+	if e := gameFrames(t, rc, "game.event"); len(e) != 0 {
+		t.Fatalf("heard after leaving the channel: %v", e)
+	}
+	if t2 := s.gamePlaces[gameKey(cid, "garden")].things["office.ball"]; t2 == nil || t2.Holder == "" {
+		t.Fatal("and the ball did not come along")
+	}
+}
+
+func TestSendToAConnectionThatCloses(t *testing.T) {
+	c := &Conn{out: make(chan Frame, 1)}
+	go c.close()
+	for range 1000 {
+		c.Send(Frame{})
+	}
+}
+
+func TestGameVoiceSignalsReachOnlyTheirPersonInTheSameVoice(t *testing.T) {
+	s, cid, dc, rc, _, _ := gamePair(t)
+	enter := func(c *Conn, place string) string {
+		drain(c)
+		gameDo(t, s, c, "game.join", cid, map[string]any{"place": place})
+		return gameFrames(t, c, "game.state")[0]["you"].(string)
+	}
+	voice := func(c *Conn, on bool) {
+		gameDo(t, s, c, "game.send", cid, map[string]any{"s": map[string]any{"voice": on}})
+	}
+	call := func(to string) int {
+		drain(rc)
+		gameDo(t, s, dc, "game.rtc", cid, map[string]any{"to": to, "kind": "offer", "payload": map[string]any{"sdp": "x"}})
+		return len(gameFrames(t, rc, "game.rtc"))
+	}
+	gameDo(t, s, dc, "game.join", cid, map[string]any{"place": "office", "s": map[string]any{"voice": true}})
+	if s.gameSeats[dc].pose.Voice {
+		t.Fatal("walked into a quiet place talking")
+	}
+	enter(dc, "office")
+	r := enter(rc, "office")
+	voice(dc, true)
+	voice(rc, true)
+	if call(r) != 0 {
+		t.Fatal("a call in a quiet place")
+	}
+	enter(dc, "beach")
+	r = enter(rc, "beach")
+	voice(dc, true)
+	if call(r) != 0 {
+		t.Fatal("called someone who is not in the voice")
+	}
+	voice(rc, true)
+	if call(r) != 1 || call("g_someone") != 0 {
+		t.Fatal("the call did not reach its person, or reached another")
+	}
+	occ, since := s.roomOccupants(cid)
+	if len(occ) != 2 || !occ[0].Voice || occ[0].Room != "beach" || since == "" {
+		t.Fatalf("the strip shows %v since %q", occ, since)
+	}
+	if s.roomSeatOf(dc.user.ID, cid) != "beach" {
+		t.Fatal("an invite from the beach would lead to the office")
+	}
+}
+
+// The ticket opens the game of one channel, and nothing else of the account.
+func TestGameTicket(t *testing.T) {
+	s, h, ch, _, toks := roomHTTP(t)
+	if w := roomReq(h, "POST", "/api/game/ticket?channel="+ch.ID, toks["sam"], nil, ""); w.Code != 403 {
+		t.Fatalf("an outsider got a ticket: %d", w.Code)
+	}
+	w := roomReq(h, "POST", "/api/game/ticket?channel="+ch.ID, toks["robin"], nil, "")
+	var got struct{ Ticket string }
+	json.Unmarshal(w.Body.Bytes(), &got)
+	if got.Ticket == "" || roomReq(h, "GET", "/api/me", got.Ticket, nil, "").Code != 401 {
+		t.Fatal("no ticket, or it opens the account")
+	}
+	s.gameWatch = 5 * time.Millisecond
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	dial := func(ticket string) (*websocket.Conn, error) {
+		ws, _, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http")+"/api/game/socket",
+			&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + ticket}}})
+		return ws, err
+	}
+	if _, err := dial(toks["robin"]); err == nil {
+		t.Fatal("the account's token opened the game's socket")
+	}
+	ws, err := dial(got.Ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := func(typ, cid string) string {
+		ws.Write(t.Context(), websocket.MessageText, raw(t, map[string]any{"t": typ, "d": map[string]any{"channel": cid, "place": "office", "text": "hi"}}))
+		_, b, err := ws.Read(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var f struct{ T string }
+		json.Unmarshal(b, &f)
+		return f.T
+	}
+	for _, c := range [][3]string{{"message.send", ch.ID, "notice"}, {"game.join", "c_other", "notice"}, {"game.join", ch.ID, "game.state"}} {
+		if f := ask(c[0], c[1]); f != c[2] {
+			t.Fatalf("%s answered %s", c[0], f)
+		}
+	}
+	u, _ := s.St.UserByToken(toks["robin"])
+	if s.IsOnline(u.ID) || len(s.gameOccupants(ch.ID)) != 1 {
+		t.Fatal("a game alone marks its player online")
+	}
+	empty := func(why string) {
+		for i := 0; len(s.gameOccupants(ch.ID)) > 0; i++ {
+			if i > 200 {
+				t.Fatal(why)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	ws.CloseNow()
+	empty("a closed game stays in the room")
+	again := func() {
+		if ws, err = dial(got.Ticket); err != nil {
+			t.Fatal(err)
+		}
+		ask("game.join", ch.ID)
+	}
+	again()
+	s.dropConns(u.ID)
+	empty("a suspended account plays on")
+	again()
+	s.St.db.Exec(`DELETE FROM sessions WHERE token=?`, toks["robin"])
+	empty("a signed-out session plays on")
 }

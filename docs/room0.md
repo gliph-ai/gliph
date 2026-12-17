@@ -148,7 +148,9 @@ Per-channel, in the server's SQLite + data dir (`server/room.go`, tables in
 `schema.sql`), bearer-authed and membership-checked like `/api/file`:
 
 - `GET/PUT /api/room/board?channel=<id>&kind=tasks|drawing` — one row per
-  (channel, kind), JSON `data`, 512KB cap, last writer wins. The office
+  (channel, kind), JSON `data`, 512KB cap. A save names the revision it
+  changes; when a teammate saved first it is refused and the person chooses
+  whose board stays. The office
   whiteboards open these on F: **This week** (Trello-style sticky lanes,
   `{lanes:[...]}`, 0.8s debounced saves) and **Sketch board** (embedded
   draw.io via its JSON postMessage protocol, `{xml}`, 1.2s debounce —

@@ -7,6 +7,7 @@ var weight := {"L": 0.0, "R": 0.0}
 var goal := {"L": 0.0, "R": 0.0}
 var curl := {"L": 0.0, "R": 0.0}      # how far the fingers close, radians
 var miss := {"L": INF, "R": INF}      # how far each hand ended up from its target
+var bend := 0.0                        # how far the upper body comes up when lying down, radians
 var typing := 0.0                      # 0..1, fingers tapping
 var look := Vector3.INF                # world point the head turns to
 var _look_w := 0.0
@@ -16,6 +17,12 @@ var _t := randf() * 10.0
 func _process_modification_with_delta(delta: float) -> void:
 	var sk := get_skeleton()
 	_t += delta
+	if bend > 0.0:
+		for n in ["Spine", "Spine1", "Spine2"]:
+			var i := sk.find_bone("Bip01 " + n)
+			if i < 0: continue
+			var g := sk.get_bone_global_pose(i)
+			sk.set_bone_global_pose(i, Transform3D(Basis(Vector3.RIGHT, bend / 2.0) * g.basis, g.origin))
 	_turn_head(sk, delta)
 	for s in ["L", "R"]:
 		weight[s] = move_toward(weight[s], goal[s], delta * 5.0)
