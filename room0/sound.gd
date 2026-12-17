@@ -1,0 +1,37 @@
+class_name Sound
+## Short sounds made from noise, so there is nothing to download.
+# ponytail: good enough to feel contact. Swap for recordings when the room gets its real sound.
+
+static var _made := {}
+
+static func play(at: Node3D, n: String, db := 0.0) -> void:
+	if at.get_tree() == null: return
+	var p := AudioStreamPlayer3D.new()
+	p.stream = _make(n)
+	p.volume_db = db
+	p.pitch_scale = randf_range(0.9, 1.1)
+	p.unit_size = 4.0
+	p.position.y = 0.1
+	at.add_child(p)
+	p.finished.connect(p.queue_free)
+	p.play()
+
+static func _make(n: String) -> AudioStreamWAV:
+	if _made.has(n): return _made[n]
+	# length in seconds, body tone in Hz, how much noise, how dull the noise is
+	var v: Array = {"step": [0.11, 85.0, 0.5, 0.12], "key": [0.035, 1900.0, 0.8, 0.6], "bounce": [0.16, 130.0, 0.3, 0.2]}[n]
+	var rate := 44100
+	var data := PackedByteArray()
+	data.resize(int(v[0] * rate) * 2)
+	var low := 0.0
+	for i in int(v[0] * rate):
+		var t := float(i) / rate
+		low = lerpf(low, randf_range(-1.0, 1.0), v[3])
+		var fade: float = exp(-t / v[0] * 6.0) * minf(1.0, t * 2000.0)
+		data.encode_s16(i * 2, int(clampf((sin(TAU * v[1] * t) * (1.0 - v[2]) + low * v[2] * 2.0) * fade, -1.0, 1.0) * 30000.0))
+	var w := AudioStreamWAV.new()
+	w.format = AudioStreamWAV.FORMAT_16_BITS
+	w.mix_rate = rate
+	w.data = data
+	_made[n] = w
+	return w

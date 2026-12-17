@@ -1,8 +1,8 @@
 # room0 in Godot
 
 Turning room0 from a browser scene into a desktop game: a place a remote team
-can work from all day and play in when they get bored. Nothing here is built
-yet. Decisions are settled one item at a time and dated below.
+can work from all day and play in when they get bored. A first office runs on one
+machine (`bin/room0`, see "Built so far"); nothing is connected to Gliph yet. Decisions are settled one item at a time and dated below.
 
 ## Decisions
 
@@ -206,6 +206,33 @@ About 12 finished people, each with a few outfits, imported with GoDNA Pro.
 People pick one, and nobody builds a face in the game. One character is made and
 measured first (see "The first playable"); if it looks wrong or runs slowly, the
 choice is looked at again before anything is built around it.
+
+## Built so far
+
+### 2026-12-17: one office, one player, stand-in people
+
+`room0/` holds the game, `bin/room0` starts it. It has the quiet office: three
+desks, a sitting corner, a sample board and a view. You walk, run, sit, stand
+up, type at a desk, wave, cheer, dance, and pick up, carry and throw a ball.
+
+- **The people are stand-ins** from Microsoft Rocketbox (MIT), because the
+  Windows PC that makes the MetaHumans was out of use that day. The choice for
+  MetaHumans stands. Rocketbox faces have the same 52 ARKit shapes, so the face
+  code carries over. The skeleton differs: the movements have to be retargeted
+  and the bone names in `hands.gd` and `person.gd` replaced.
+- **Hands are placed by the game,** not by a recorded movement: on the keys, round
+  the ball, through a throw.
+- **Rocketbox also solves part of "Animations".** Its 471 movements are MIT, so
+  they may be published, unlike Mixamo's.
+- **Models are fetched, not committed** (`room0/fetch-assets.py`).
+- **Measured** on an M5 Max at 1080p: ten people run at the screen's 120 fps, 6.4 ms
+  of graphics time a frame and 1.8 GB of graphics memory. That says nothing yet
+  about MetaHumans, which are far heavier, or about a slower laptop.
+- `bin/room0 --test` walks, sits, types, throws and checks the result.
+- **The other people in it are extras** to judge a busy room by. The decision
+  against scripted filler characters stands, so they go when colleagues arrive.
+- **Missing:** other players, chat, voice, the real board, recorded sound (steps,
+  keys and bounces are made from noise), the Gliph app connection, a signed build.
 
 ## Proposed, not decided
 

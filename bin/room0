@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Plays room0, the Godot office. The first run fetches Godot 4.8 and the models.
+#   bin/room0            play
+#   bin/room0 --test     self-check, no window
+#   bin/room0 --bench N  frame time with N people
+set -euo pipefail
+cd "$(dirname "$0")/../room0"
+V=4.8-stable
+ZIP=Godot_v${V}_macos.arm64.zip
+GODOT=.tools/Godot.app/Contents/MacOS/Godot
+if [[ ! -x $GODOT ]]; then
+  mkdir -p .tools
+  base=https://github.com/godotengine/godot/releases/download/$V
+  curl -fL -o ".tools/$ZIP" "$base/$ZIP"
+  curl -fsSL -o .tools/SHA512-SUMS.txt "$base/SHA512-SUMS.txt"
+  (cd .tools && grep "  $ZIP\$" SHA512-SUMS.txt | shasum -a 512 -c && unzip -qo "$ZIP" && rm "$ZIP")
+fi
+if [[ ! -f .assets-done ]]; then
+  ./fetch-assets.py
+  touch .assets-done
+  rm -f .godot/imported-done
+fi
+# again when the code changes, because Godot looks up new scripts here too; that takes seconds
+if [[ ! -f .godot/imported-done || -n $(find . -maxdepth 1 \( -name '*.gd' -o -name project.godot \) -newer .godot/imported-done) ]]; then
+  echo "Preparing room0. The first time takes several minutes."
+  "$GODOT" --headless --import --path . >/dev/null 2>&1
+  touch .godot/imported-done
+fi
+[[ ${1:-} == --test ]] && exec "$GODOT" --headless --path . -- --test
+exec "$GODOT" --path . -- "$@"

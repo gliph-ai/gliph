@@ -1,0 +1,10 @@
+# fetched by fetch-assets.py and bin/room0, or made by Godot
+/.godot/
+/.tools/
+/.assets-done
+/people/
+/anim/
+/props/
+/mat/
+*.import
+*.uid
