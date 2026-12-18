@@ -60,8 +60,17 @@ var _said := ""                  # a line that stays in view for a moment
 var _said_until := 0
 var args := OS.get_cmdline_user_args()
 
+## The 3D picture is drawn at most 1440 lines high and scaled up to the window. A window that
+## fills a 5K screen has four times the points of 1440p, and drawing them all halves the frame rate.
+func _sharp() -> void:
+	var v := get_viewport()
+	v.scaling_3d_mode = Viewport.SCALING_3D_MODE_METALFX_TEMPORAL if OS.get_name() == "macOS" else Viewport.SCALING_3D_MODE_FSR
+	v.scaling_3d_scale = clampf(1440.0 / maxf(1.0, DisplayServer.window_get_size().y), 0.5, 1.0)
+
 func _ready() -> void:
 	get_tree().auto_accept_quit = false
+	_sharp()
+	get_window().size_changed.connect(_sharp)
 	hud = Hud.new()
 	hud.room = self
 	add_child(hud)
@@ -139,19 +148,22 @@ func guest(id: String) -> RigidBody3D:
 func go(to: String) -> void:
 	if _going or not hud.close(): return
 	_going = true
+	for d in doors: if d.get_meta("to") == to: await _swing(d, 1.45, 0.45)
 	var veil := CanvasLayer.new()
 	veil.layer = 10
 	var dark := ColorRect.new()
 	dark.color = Color.BLACK
+	dark.modulate.a = 0.0
 	dark.set_anchors_preset(Control.PRESET_FULL_RECT)
 	veil.add_child(dark)
 	var l := Label.new()
-	l.text = "To " + PLACES[to]
+	l.text = "Loading " + PLACES[to]
 	l.add_theme_font_size_override("font_size", 24)
 	l.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
 	l.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	dark.add_child(l)
 	add_child(veil)
+	await _fade(dark, 1.0)
 	_remember()
 	if link and to in QUIET: link.say("voice", {"on": false})       # also when it is still asking for the microphone
 	var carry := ""
@@ -185,8 +197,26 @@ func go(to: String) -> void:
 	for k in kept: me.set(k, kept[k])
 	_run(true)
 	for i in 2: await get_tree().process_frame
+	# the door we came through stands open behind us, and falls shut
+	var behind: Node3D = null
+	for d in doors: if d.get_meta("to") == _came: behind = d
+	if behind: behind.get_meta("hinge").rotation.y = 1.45
+	await _fade(dark, 0.0)
 	veil.queue_free()
 	_going = false
+	if behind: _swing(behind, 0.0, 0.6)
+
+## A door leaf turns to `open` radians. It opens away from the side you stand on.
+func _swing(d: Node3D, open: float, time: float) -> void:
+	Sound.play(d, "door", -6.0)
+	var t := create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	t.tween_property(d.get_meta("hinge"), "rotation:y", open, time)
+	await t.finished
+
+func _fade(dark: ColorRect, to: float) -> void:
+	var t := create_tween()
+	t.tween_property(dark, "modulate:a", to, 0.25)
+	await t.finished
 
 func build(place: String) -> void:
 	here = place
@@ -219,6 +249,10 @@ func door(to: String, at: Vector3, turn: float, alone := false) -> void:
 	d.set_meta("to", to)
 	world.add_child(d)
 	doors.append(d)
+	var hinge := Node3D.new()
+	hinge.position.x = -0.47
+	d.add_child(hinge)
+	d.set_meta("hinge", hinge)
 	var oak := mat("oak_veneer_01", 1.2, Color(0.75, 0.62, 0.5))
 	var dark := flat(Color(0.06, 0.06, 0.065), 0.4, 0.6)
 	for b in [[Vector3(0.94, 2.1, 0.05), Vector3(0, 1.05, 0.025), oak], [Vector3(0.07, 2.17, 0.1), Vector3(-0.505, 1.085, 0.04), dark], [Vector3(0.07, 2.17, 0.1), Vector3(0.505, 1.085, 0.04), dark],
@@ -228,7 +262,16 @@ func door(to: String, at: Vector3, turn: float, alone := false) -> void:
 		m.mesh.size = b[0]
 		m.position = b[1]
 		m.material_override = b[2]
-		d.add_child(m)
+		if b[1].x == 0.0 and b[0].x < 1.0 or b[1].x == 0.38:      # the leaf and its handle turn on the hinge
+			m.position.x += 0.47
+			hinge.add_child(m)
+		else: d.add_child(m)
+	var dim := MeshInstance3D.new()      # what you see when it is open, hidden inside the leaf until then
+	dim.mesh = QuadMesh.new()
+	dim.mesh.size = Vector2(0.94, 2.1)
+	dim.position = Vector3(0, 1.05, 0.004)
+	dim.material_override = flat(Color(0.012, 0.012, 0.014), 1.0)
+	d.add_child(dim)
 	if alone: _solid(d, Vector3(1.08, 2.4, 0.12), Vector3(0, 1.0, 0.03))
 	var l := Label3D.new()
 	l.text = PLACES[to].trim_prefix("the ").capitalize()
@@ -1392,6 +1435,12 @@ func _test_door(to: String) -> void:
 		await get_tree().process_frame
 		if Time.get_ticks_msec() - t > 60000: break
 	_check(here == to, "a door leads to %s, in %.1f s" % [PLACES[to], (Time.get_ticks_msec() - t) / 1000.0])
+	var ajar := 0.0
+	for d in doors: ajar = maxf(ajar, absf(d.get_meta("hinge").rotation.y))
+	await wait(0.9)
+	var shut := 0.0
+	for d in doors: shut = maxf(shut, absf(d.get_meta("hinge").rotation.y))
+	_check(ajar > 0.5 and shut < 0.05, "the door stands open behind us and falls shut (%.2f, %.2f)" % [ajar, shut])
 	if not world is Outdoors: return
 	await wait(1.0)
 	var a := me.global_position
@@ -1597,6 +1646,25 @@ func _bench() -> void:
 	else: c.look_at_from_position(VIEWS[here][0][0] + _up(VIEWS[here][0][0]), VIEWS[here][0][1])
 	c.fov = 72
 	c.make_current()
+	# `--off ssao,ssil,ssr,glow,fog,taa,msaa,shadows,people,half`: what a frame costs without them
+	var off: PackedStringArray = args[args.find("--off") + 1].split(",") if "--off" in args else PackedStringArray()
+	var env: Environment = get_viewport().find_world_3d().environment
+	if env:
+		if "ssao" in off: env.ssao_enabled = false
+		if "ssil" in off: env.ssil_enabled = false
+		if "ssr" in off: env.ssr_enabled = false
+		if "glow" in off: env.glow_enabled = false
+		if "fog" in off: env.volumetric_fog_enabled = false
+	if "taa" in off: get_viewport().use_taa = false
+	if "msaa" in off: get_viewport().msaa_3d = Viewport.MSAA_DISABLED
+	if "half" in off: get_viewport().scaling_3d_scale = 0.5
+	for m in ["bilinear", "fsr1", "fsr2", "mfxs", "mfxt"]: if m in off:
+		get_viewport().scaling_3d_mode = ["bilinear", "fsr1", "fsr2", "mfxs", "mfxt"].find(m) as Viewport.Scaling3DMode
+		get_viewport().scaling_3d_scale = clampf(1440.0 / DisplayServer.window_get_size().y, 0.5, 1.0)
+	if "shadows" in off:
+		for l in find_children("*", "Light3D", true, false): l.shadow_enabled = false
+	if "people" in off:
+		for q in people: q.visible = false
 	await wait(5.0)
 	var t := PackedFloat64Array()
 	var gpu := 0.0
@@ -1606,5 +1674,6 @@ func _bench() -> void:
 		t.append((Time.get_ticks_usec() - s) / 1000.0)
 		gpu += RenderingServer.viewport_get_measured_render_time_gpu(vp)
 	t.sort()
+	if "--shot" in args: get_viewport().get_texture().get_image().save_jpg(args[args.find("--shot") + 1], 0.92)
 	print("people %d  %s  frame median %.1f ms  slowest 1%% %.1f ms  gpu %.1f ms  memory %d MB  video %d MB" % [people.size(), DisplayServer.window_get_size(), t[200], t[396], gpu / 400.0, OS.get_static_memory_usage() / 1048576, RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_VIDEO_MEM_USED) / 1048576])
 	get_tree().quit()

@@ -77,7 +77,7 @@ static func _going_on(n: String) -> AudioStreamWAV:
 static func _make(n: String) -> AudioStreamWAV:
 	if _made.has(n): return _made[n]
 	# length in seconds, body tone in Hz, how much noise, how dull the noise is
-	var v: Array = {"step": [0.11, 85.0, 0.5, 0.12], "key": [0.035, 1900.0, 0.8, 0.6], "bounce": [0.16, 130.0, 0.3, 0.2], "splash": [0.45, 200.0, 1.0, 0.35]}[n]
+	var v: Array = {"step": [0.11, 85.0, 0.5, 0.12], "door": [0.4, 62.0, 0.75, 0.05], "key": [0.035, 1900.0, 0.8, 0.6], "bounce": [0.16, 130.0, 0.3, 0.2], "splash": [0.45, 200.0, 1.0, 0.35]}[n]
 	var rate := 44100
 	var data := PackedByteArray()
 	data.resize(int(v[0] * rate) * 2)

@@ -305,6 +305,10 @@ beach, the kitchen, the lounge and the terminal; the others hang off those.
 - **The lighthouse has stairs.** E at its door takes you to the gallery, and E up there
   back down. A boat lets you off at its round floor as well as at a jetty.
 - Every place has a ball. At sea it floats.
+- **A door opens before you go through.** The leaf swings open, the picture fades to a
+  loading line, and in the new place the door behind you falls shut.
+- **The 3D picture is at most 1440 lines high**, scaled up to the window (MetalFX on a Mac).
+  A window that fills a 5K screen went from 30 to 40 ms a frame to 16 to 20 ms.
 - M5 Max at 1080p, ten people: 120 frames a second in each of the six new places.
 
 Still different from the browser room: people in the game and people in the
