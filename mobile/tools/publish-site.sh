@@ -29,11 +29,11 @@ COMMIT=$(git -C "$ROOT" rev-parse --short HEAD)
 # Which devices the profile lets install it: the device has to be in this list.
 DEVICES=$(security cms -D -i "$APP/embedded.mobileprovision" | plutil -extract ProvisionedDevices json -o - - 2>/dev/null || true)
 
-# Made next to the live folder and swapped in when it is complete, so an install
-# that is under way keeps a whole IPA.
+# Made next to the live folder and moved in when complete. Each IPA has its build
+# in its name and the one before it stays, so an install that is under way gets
+# the package its manifest names.
 NEW="$SITE/.$SLOT.new"
-OLD="$SITE/.$SLOT.old"
-rm -rf "$NEW" "$OLD" && mkdir -p "$NEW/Payload"
+rm -rf "$NEW" && mkdir -p "$NEW/Payload" "$SITE/$SLOT"
 cp -cR "$APP" "$NEW/Payload/"
 (cd "$NEW" && zip -qry -1 Gliph.ipa Payload && rm -rf Payload)
 cp "$ICONS/Icon-App-60x60@3x.png" "$SITE/icon.png"
@@ -47,14 +47,15 @@ cat > "$NEW/manifest.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>items</key><array><dict>
-<key>assets</key><array><dict><key>kind</key><string>software-package</string><key>url</key><string>$BASE/$SLOT/Gliph.ipa?$COMMIT-$BUILD</string></dict><dict><key>kind</key><string>display-image</string><key>url</key><string>$BASE/icon.png</string></dict><dict><key>kind</key><string>full-size-image</string><key>url</key><string>$BASE/icon-1024.png</string></dict></array>
+<key>assets</key><array><dict><key>kind</key><string>software-package</string><key>url</key><string>$BASE/$SLOT/Gliph-$BUILD.ipa?$COMMIT-$BUILD</string></dict><dict><key>kind</key><string>display-image</string><key>url</key><string>$BASE/icon.png</string></dict><dict><key>kind</key><string>full-size-image</string><key>url</key><string>$BASE/icon-1024.png</string></dict></array>
 <key>metadata</key><dict><key>bundle-identifier</key><string>chat.gliph.mobile</string><key>bundle-version</key><string>$BUILD</string><key>kind</key><string>software</string><key>title</key><string>Gliph</string></dict>
 </dict></array></dict></plist>
 PLIST
 echo "$VERSION ($BUILD) · $COMMIT · $(du -m "$NEW/Gliph.ipa" | cut -f1) MB" > "$NEW/meta"
-[ ! -d "$SITE/$SLOT" ] || mv "$SITE/$SLOT" "$OLD"
-mv "$NEW" "$SITE/$SLOT"
-rm -rf "$OLD"
+mv "$NEW/Gliph.ipa" "$SITE/$SLOT/Gliph-$BUILD.ipa"
+mv "$NEW/manifest.plist" "$NEW/meta" "$SITE/$SLOT/"
+rm -rf "$NEW"
+/bin/ls -t "$SITE/$SLOT"/Gliph-*.ipa | tail -n +3 | while read -r f; do rm -f "$f"; done
 
 # The page lists every build that is there, so the other one stays on it.
 section() {
@@ -67,7 +68,7 @@ cat > "$SITE/index.html" <<HTML
 <main style="background:#f5f1e8;border:1.5px solid #c2bba6;border-radius:18px;padding:32px 40px;margin:16px"><img src="icon.png" width=96 height=96 alt="" style="border-radius:22px;display:block;margin:0 auto 12px"><h1 style="font:400 34px/1 'Abril Fatface',Georgia,serif;color:#d94f75;margin:0">gliph</h1>
 $(section ios "iPhone and iPad")
 $(section vision "Apple Vision Pro")
-<p style="color:#a29c88;font-size:13px;margin:24px 0 0">Keep Tailscale on until the install finishes.</p></main>
+<p style="color:#6a6453;font-size:13px;margin:24px 0 0">Keep Tailscale on until the install finishes.</p></main>
 HTML
 
 # Check the server answers with this build before the link goes out; start it when it is not there.
