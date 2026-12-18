@@ -86,7 +86,7 @@ func _deck(r: Rect2, open_ := "") -> void:
 			last = top
 
 ## People stay inside this line of points.
-func _keep(line: Array) -> void:
+func _keep(line: Array, floor_ := DECK) -> void:
 	for i in line.size() - 1:
 		var a: Vector2 = line[i]
 		var b: Vector2 = line[i + 1]
@@ -96,7 +96,7 @@ func _keep(line: Array) -> void:
 		c.shape.size = Vector3(0.2, 6, a.distance_to(b) + 0.2)
 		s.add_child(c)
 		s.collision_layer = 8
-		s.position = Vector3((a.x + b.x) / 2.0, DECK + 2.0, (a.y + b.y) / 2.0)
+		s.position = Vector3((a.x + b.x) / 2.0, floor_ + 2.0, (a.y + b.y) / 2.0)
 		s.rotation.y = atan2(b.x - a.x, b.y - a.y)
 		add_child(s)
 
@@ -153,11 +153,47 @@ func _open_sea() -> void:
 		_drift.append(buoy)
 		_stop_boat(Vector3(b[1], 0, b[2]), 1.2)
 	_lighthouse()
+	room.ball = room.thing("football", "football_inflated", Vector3(0.6, DECK, 2.4), 0.111, 0.43)
 	vehicle = Vehicle.make("boat", self, Vector3(4.3, 0, 2.6), 0.0)
+
+## Up the lighthouse, or down again.
+func stairs(p: Person) -> void:
+	var up := p.global_position.y < 8.0
+	p.global_position = Vector3(LIGHT.x, DECK + (15.5 if up else 0.05), LIGHT.y + (1.85 if up else 3.6))
+	p.velocity = Vector3.ZERO
+	p.reset_physics_interpolation()
+	Sound.play(p, "step")
+
+## Next to a landing, or the round floor of the lighthouse: where someone from a boat at `at` steps out.
+func ashore(at: Vector3) -> Vector3:
+	var best := Vector3.INF
+	var spots: Array = shores.map(func(r: Rect2):
+		var in_ := r.grow(-0.45)
+		return Vector2(clampf(at.x, in_.position.x, in_.end.x), clampf(at.z, in_.position.y, in_.end.y)))
+	spots.append(LIGHT + (Vector2(at.x, at.z) - LIGHT).normalized() * 3.6)
+	for s: Vector2 in spots:
+		var far := s.distance_to(Vector2(at.x, at.z))
+		if far < 3.2 and (best == Vector3.INF or far < Vector2(best.x - at.x, best.z - at.z).length()): best = Vector3(s.x, DECK + 0.05, s.y)
+	return best
 
 func _rock(r: Array) -> void:
 	var p: Node3D = room.prop(r[0], Vector3(r[1], r[5], r[2]), r[3], r[4], false)
-	for m: MeshInstance3D in p.find_children("*", "MeshInstance3D", true, false): m.create_convex_collision()
+	# Solid only where a boat can touch it: the hull of the band at the waterline. The hull of the
+	# whole rock is as wide as its foot on the seabed, and stops the boat in open water.
+	for m: MeshInstance3D in p.find_children("*", "MeshInstance3D", true, false):
+		var band := PackedVector3Array()
+		for s in m.mesh.get_surface_count():
+			var all: PackedVector3Array = m.mesh.surface_get_arrays(s)[Mesh.ARRAY_VERTEX]
+			for i in range(0, all.size(), maxi(1, all.size() / 4000)):
+				var w := m.global_transform * all[i]
+				if w.y > -0.7 and w.y < 1.4: band.append(w)
+		if band.size() < 4: continue
+		var c := CollisionShape3D.new()
+		c.shape = ConvexPolygonShape3D.new()
+		c.shape.points = band
+		var b := StaticBody3D.new()
+		b.add_child(c)
+		add_child(b)
 
 func _stop_boat(p: Vector3, r: float) -> void:
 	_post(p, r)
@@ -231,6 +267,21 @@ func _lighthouse() -> void:
 	for i in 3:
 		_tower_part(l, 70.0 * i + 10.0, 4.0 + i * 3.6, Vector3(0.7, 1.15, 0.12), white)
 		_tower_part(l, 70.0 * i + 10.0, 4.15 + i * 3.6, Vector3(0.46, 0.86, 0.16), room.flat(Color(1.0, 0.72, 0.36), 0.3, 0.0, 1.8))
+	# the stairs are inside: E at the door takes you to the gallery, and E up there back down
+	room.landmark("lighthouse", l + Vector3(0, DECK, 3.3))
+	room.landmark("lighthouse", top + Vector3(0, 0.43, 1.85))
+	var floor_ := StaticBody3D.new()
+	var disc := CollisionShape3D.new()
+	disc.shape = CylinderShape3D.new()
+	disc.shape.radius = 2.5
+	disc.shape.height = 0.4
+	floor_.position = top + Vector3.UP * 0.23
+	floor_.add_child(disc)
+	add_child(floor_)
+	_post(top + Vector3.UP * 0.43, 1.25)
+	var rail := []
+	for i in 17: rail.append(LIGHT + Vector2(cos(TAU * i / 16.0), sin(TAU * i / 16.0)) * 2.45)
+	_keep(rail, top.y)
 	# the light turns: two beams you can see, and two that light what they pass
 	_lamp = Node3D.new()
 	_lamp.position = top + Vector3.UP * 1.5
@@ -289,6 +340,7 @@ func _sand(x: float, z: float) -> float:
 	# the wind pushes sand up a long slope; behind the crest it slides down
 	var h := pow(f / 0.72, 1.6) if f < 0.72 else pow((1.0 - f) / 0.28, 1.25)
 	var tall := 1.4 + 4.6 * smoothstep(-0.35, 0.45, _noise.get_noise_2d(x * 0.8 - 90.0, z * 0.8)) + smoothstep(60.0, 180.0, Vector2(x, z).length()) * 9.0
+	h = h * h * (3.0 - 2.0 * h)       # a round crest: a sharp one breaks into single peaks a hundred metres off
 	h = h * tall + n * 0.9
 	var level := smoothstep(6.0, 24.0, Vector2(x, z).distance_to(CAMP))
 	return lerpf(0.6, h, level)
@@ -355,15 +407,17 @@ func _dunes() -> void:
 func _far_sand() -> void:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	const N := 220
-	const RINGS := 46
+	const N := 360
+	const RINGS := 72
 	var v := []
 	for j in RINGS:
 		var r := 118.0 * pow(22.0, float(j) / (RINGS - 1))
 		for i in N:
 			var a := TAU * i / N
 			var p := Vector2(sin(a), cos(a)) * r
-			v.append(Vector3(p.x, _sand(p.x, p.y) - (0.5 if j < 2 else 0.0) + smoothstep(300.0, 2000.0, r) * 24.0, p.y))
+			# far out the rings are wider apart than a dune is long: there the sand is a slow swell, not single crests
+			var slow := 6.0 + 13.0 * _noise.get_noise_2d(p.x * 0.05, p.y * 0.05)
+			v.append(Vector3(p.x, lerpf(_sand(p.x, p.y), slow, smoothstep(122.0, 210.0, r)) - (0.5 if j < 2 else 0.0) + smoothstep(300.0, 2000.0, r) * 24.0, p.y))
 	for p in v: st.add_vertex(p)
 	for j in RINGS - 1: for i in N:
 		var k := (i + 1) % N
@@ -470,9 +524,9 @@ func _space() -> void:
 	var to_sun := Vector3(0.72, 0.42, -0.3).normalized()
 	sun.look_at_from_position(to_sun, Vector3.ZERO)
 	sun.light_color = Color(1.0, 0.97, 0.92)
-	sun.light_energy = 3.2
+	sun.light_energy = 2.3
 	sun.light_angular_distance = 0.3
-	sun.light_specular = 0.25
+	sun.light_specular = 0.08       # low over the floor: more than this burns the plates out
 	Sound.loop(self, "hum", -30.0, 30.0)
 	_make_planet(to_sun)
 	for i in 34:
@@ -486,7 +540,7 @@ func _space() -> void:
 			m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			m.visible = not "LOD" in m.name or "LOD0" in m.name
 		_drift.append([rock, Vector3(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)).normalized(), rnd(0.02, 0.12)])
-	var plate: Material = room.mat("metal_plate_02", 2.4, Color(0.55, 0.6, 0.68), 0.75)
+	var plate: Material = room.mat("metal_plate_02", 2.4, Color(0.5, 0.55, 0.62), 0.9)
 	var hull: Material = room.mat("blue_metal_plate", 2.6, Color(1.6, 1.5, 1.4), 0.8)
 	var dark: Material = room.flat(Color(0.035, 0.04, 0.05), 0.4, 0.7)
 	var white: Material = room.flat(Color(0.75, 0.77, 0.8), 0.4, 0.1)

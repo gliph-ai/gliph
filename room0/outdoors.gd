@@ -628,7 +628,7 @@ func _fountain(p: Vector3, turn: float) -> void:
 		drop.rotation.z = -PI / 2 + atan(2.0 * (1.0 - 2.0 * u) - u)
 	_post(p + Vector3.DOWN * 2.9, 0.24)
 	room.landmark("fountain", p)
-	Sound.loop(f, "sea", -34.0, 1.5)
+	Sound.loop(f, "trickle", -20.0, 1.5)
 
 const SEA := """shader_type spatial;
 render_mode cull_disabled, specular_schlick_ggx, diffuse_burley;
@@ -1072,9 +1072,10 @@ func _camp() -> void:
 
 ## The ball floats, and the waves bring it back to the sand.
 func _physics_process(_delta: float) -> void:
-	if kind != "beach" or room.ball == null or room.ball.freeze: return
+	if kind not in ["beach", "sea"] or room.ball == null or room.ball.freeze: return
 	var b: RigidBody3D = room.ball
-	var under := clampf((0.1 - b.global_position.y) / 0.22, 0.0, 1.0)
+	var level: float = call("water", b.global_position.x, b.global_position.z) if kind == "sea" else 0.0
+	var under := clampf((level + 0.1 - b.global_position.y) / 0.22, 0.0, 1.0)
 	if under > 0.0: b.apply_central_force(Vector3.UP * 11.0 * under + (Vector3(0, 0, 0.7) - b.linear_velocity) * 0.8 * under)
 
 func _process(delta: float) -> void:

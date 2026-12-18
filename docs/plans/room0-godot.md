@@ -302,6 +302,9 @@ beach, the kitchen, the lounge and the terminal; the others hang off those.
   jumping, the choice of character, voice, voice notes, whiteboards and chat.
 - **The terminal shows the channel.** Its panels carry the last lines said.
 - The office light follows the clock of the computer.
+- **The lighthouse has stairs.** E at its door takes you to the gallery, and E up there
+  back down. A boat lets you off at its round floor as well as at a jetty.
+- Every place has a ball. At sea it floats.
 - M5 Max at 1080p, ten people: 120 frames a second in each of the six new places.
 
 Still different from the browser room: people in the game and people in the

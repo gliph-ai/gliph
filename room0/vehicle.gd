@@ -70,14 +70,7 @@ func put(t: Transform3D) -> void:
 func exit(seat: Node3D) -> Vector3:
 	var at := seat.global_position
 	if id == "boat":
-		var best := Vector3.INF
-		for r: Rect2 in world.shores:
-			var in_ := r.grow(-0.45)
-			var p := Vector3(clampf(at.x, in_.position.x, in_.end.x), 0, clampf(at.z, in_.position.y, in_.end.y))
-			p.y = world.ground(p.x, p.z) + 0.05
-			var far := Vector2(p.x - at.x, p.z - at.z).length()
-			if far < 3.2 and (best == Vector3.INF or far < Vector2(best.x - at.x, best.z - at.z).length()): best = p
-		return best
+		return world.ashore(at)
 	var side := signf(to_local(at).x)
 	for o in [Vector3(side * 1.6, 0, 0.2), Vector3(side * -1.6, 0, 0.2), Vector3(0, 0, 2.6), Vector3(0, 0, -2.8)]:
 		var p := to_global(o)

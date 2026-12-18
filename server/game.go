@@ -54,9 +54,9 @@ var gameMaps = map[string]gameMap{
 	"beach":  {gameChairs(6, "ball"), [3]float64{40, 20, 40}, false},
 	"camp":   {gameChairs(6, "ball"), [3]float64{40, 20, 40}, false},
 
-	"kitchen":  {gameChairs(4), [3]float64{7, 3.5, 7}, false},
-	"lounge":   {gameChairs(10), [3]float64{8, 3.5, 8}, false},
-	"sea":      {gameChairs(5, "boat"), [3]float64{70, 20, 70}, false},
+	"kitchen":  {gameChairs(4, "ball"), [3]float64{7, 3.5, 7}, false},
+	"lounge":   {gameChairs(10, "ball"), [3]float64{8, 3.5, 8}, false},
+	"sea":      {gameChairs(5, "ball", "boat"), [3]float64{70, 20, 70}, false},
 	"dunes":    {gameChairs(4, "ball", "buggy"), [3]float64{70, 30, 70}, false},
 	"space":    {gameChairs(6, "ball"), [3]float64{10, 6, 10}, false},
 	"terminal": {gameChairs(4, "ball"), [3]float64{30, 20, 30}, true},

@@ -16,7 +16,7 @@ static func play(at: Node3D, n: String, db := 0.0) -> void:
 	p.finished.connect(p.queue_free)
 	p.play()
 
-## A sound that goes on: "sea", "fire", "wind", "hum" or "motor". `size` is how far it carries.
+## A sound that goes on: "sea", "fire", "wind", "hum", "trickle" or "motor". `size` is how far it carries.
 static func loop(at: Node3D, n: String, db: float, size: float) -> AudioStreamPlayer3D:
 	var p := AudioStreamPlayer3D.new()
 	p.stream = _going_on(n)
@@ -51,6 +51,10 @@ static func _going_on(n: String) -> AudioStreamWAV:
 				pop *= 0.985
 				raw[i] = low * 1.1 + r * pop * 0.5
 			"hum": raw[i] = (sin(TAU * 50.0 * t) * 0.5 + sin(TAU * 100.0 * t) * 0.25 + sin(TAU * 150.5 * t) * 0.1) * 0.5 + low * 0.5
+			"trickle":                  # a thin stream on steel: hiss, and drops that ring
+				if randf() < 0.004: pop = randf_range(0.3, 1.0)
+				pop *= 0.97
+				raw[i] = (r - mid) * 0.35 + sin(TAU * (900.0 + 500.0 * pop) * t) * pop * 0.25
 			"motor":
 				var turn := fmod(t * 36.0, 1.0)      # one cylinder, then the next
 				raw[i] = exp(-turn * 5.0) * sin(TAU * turn * 3.0) * 0.8 + mid * exp(-turn * 3.0) * 0.5

@@ -174,6 +174,7 @@ func _cupboard(at_: Vector3, wide: float, tall: float, deep: float, drawers: int
 func _kitchen() -> void:
 	half = Vector2(4.2, 3.3)
 	_edge = 6.0
+	room.ball = room.thing("football", "football_inflated", Vector3(2.4, 0, 1.9), 0.111, 0.43)
 	_air(1.5, Color.WHITE, Color(1.0, 0.95, 0.88), 0.42)
 	env.tonemap_exposure = 1.15
 	var wall := _paint(Color(0.86, 0.82, 0.74))
@@ -416,6 +417,7 @@ func _levels(n: String) -> Array:
 func _lounge() -> void:
 	half = Vector2(4.8, 3.9)
 	_edge = 7.0
+	room.ball = room.thing("football", "football_inflated", Vector3(1.6, 0, 2.4), 0.111, 0.43)
 	_air(0.5, Color(0.2, 0.27, 0.5), Color(1.0, 0.84, 0.7), 0.8)
 	env.tonemap_exposure = 1.3
 	var hx := half.x

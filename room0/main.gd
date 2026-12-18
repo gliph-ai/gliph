@@ -964,7 +964,7 @@ func _whiteboard() -> void:
 	box(Vector3(0.09, 0.02, 1.2), Vector3(-W / 2 + 0.07, 0.94, -1.25), alu, false)
 	for i in 4: box(Vector3(0.018, 0.018, 0.13), Vector3(-W / 2 + 0.08, 0.96, -1.6 + i * 0.17), flat([Color(0.05, 0.05, 0.06), Color(0.75, 0.1, 0.08), Color(0.1, 0.25, 0.7), Color(0.1, 0.5, 0.25)][i], 0.4), false)
 
-## Something to use with E that is not a thing or a chair: "tv", "fountain", "tasks", "drawing".
+## Something to use with E that is not a thing or a chair: "tv", "fountain", "tasks", "drawing", "lighthouse".
 func landmark(kind: String, at: Vector3) -> void:
 	var n := Node3D.new()
 	n.position = at
@@ -1168,6 +1168,7 @@ func look_at_it(kind: String) -> void:
 		"fountain": me.say("ah that was refreshing, water is good for you", 4.0)
 		"tasks": _warn(open_board)
 		"drawing": _warn(link.say.bind("sketch")) if link else say_hint("The sketch board needs the Gliph app")
+		"lighthouse": world.stairs(me)
 		"tv": OS.shell_open("https://www.youtube.com/watch?v=pcJZrBDH40s")
 
 ## Out of the boat or the buggy, when there is something to stand on.
@@ -1260,7 +1261,7 @@ func _hint() -> String:
 	if me.held: return "Click  throw    E  " + ("go to " + PLACES[nearest(doors, 1.7).get_meta("to")] if nearest(doors, 1.7) else "put down")
 	var t := target() if me.state == "stand" else null
 	if t in doors: return "E  go to " + PLACES[t.get_meta("to")]
-	if t in landmarks: return "E  " + {"tv": "watch TV", "fountain": "drink from the fountain", "tasks": "open the This week board", "drawing": "open the sketch board"}[t.get_meta("kind")]
+	if t in landmarks: return "E  " + {"tv": "watch TV", "fountain": "drink from the fountain", "tasks": "open the This week board", "lighthouse": "take the stairs", "drawing": "open the sketch board"}[t.get_meta("kind")]
 	if t is RigidBody3D: return "E  steal it" if t.has_meta("holder") else "E  pick up"
 	if t: return "E  " + ("row" if here == "sea" else "drive" if here == "dunes" else "get in") if t.has_meta("vehicle") else "E  " + {"": "sit down", "lie": "lie down", "perch": "climb the tree"}[t.get_meta("pose", "")]
 	if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED: return "Click to play    WASD  walk    T  talk    H  all keys"
@@ -1548,6 +1549,20 @@ func _test() -> void:
 	await wait(4.0)
 	me.wish = Vector3.ZERO
 	_check(me.global_position.y > 0.8, "nobody walks off the landing (%s)" % me.global_position)
+	_check(world.ashore(Vector3(Worlds.LIGHT.x - 5.6, 0, Worlds.LIGHT.y)) != Vector3.INF, "a boat lets you off at the lighthouse")
+	_check(not world.vehicle._fits(Vector3(24, 0, -20), 0.0) and world.vehicle._fits(Vector3(24, 0, -8), 0.0), "a rock stops the boat, open water does not")
+	me.global_position = Vector3(Worlds.LIGHT.x, Worlds.DECK + 0.05, Worlds.LIGHT.y + 3.6)
+	await wait(0.4)
+	look_at_it("lighthouse")
+	me.wish = Vector3(1, 0, 1)
+	await wait(3.0)
+	me.wish = Vector3.ZERO
+	_check(me.global_position.y > 15.0 and me.is_on_floor(), "the stairs lead up the lighthouse, and the rail holds (%s)" % me.global_position)
+	_check(nearest(landmarks, 3.0) != null, "and the way down is within reach")
+	look_at_it("lighthouse")
+	await wait(0.6)
+	_check(me.global_position.y < 2.0 and me.is_on_floor(), "and back down")
+	_check(ball != null and ball.global_position.y > -0.5, "the ball is on the landing, or afloat (%s)" % (ball.global_position if ball else null))
 	await _test_door("beach")
 	# a ball in the sea comes back; one kicked far away lies in its place again
 	ball.global_position = Vector3(3, 2, -14)
