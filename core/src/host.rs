@@ -718,8 +718,8 @@ mod ffi {
         pub fn send_message(&self, body: String) -> String {
             self.inner.send_message(&body)
         }
-        pub fn send_room_message(&self, body: String, room: String) -> String {
-            self.inner.send_room_message(&body, &room)
+        pub fn send_room_message(&self, cid: String, body: String, room: String) -> String {
+            self.inner.send_room_message(&cid, &body, &room)
         }
         pub fn room_log(&self, cid: String, limit: u32) -> String {
             self.inner.room_log(&cid, limit)
