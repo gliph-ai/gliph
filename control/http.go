@@ -29,6 +29,12 @@ type API struct {
 	AdminSecret string
 	// Mail sends the address-verification code.
 	Mail mailer
+	// TurnstileSite is the widget's public key, handed to the sign-up page.
+	// Human checks the token that widget made, with the visitor's address.
+	// Nil is a control plane with no widget set up (a self-host, a test):
+	// sign-up is open there.
+	TurnstileSite string
+	Human         func(token, ip string) bool
 
 	limitOnce sync.Once
 	lim       *limiter
@@ -147,9 +153,15 @@ func (a *API) Routes() http.Handler {
 	// account gets its code, an existing one is told to sign in. Either way
 	// the next step is POST /api/login, then /api/verify with the code.
 	mux.HandleFunc("POST /api/signup", func(w http.ResponseWriter, r *http.Request) {
-		var d struct{ Email, Password string }
+		var d struct{ Email, Password, Turnstile string }
 		json.NewDecoder(r.Body).Decode(&d)
 		if a.tooMany(w, rule{"signup:" + clientIP(r), 10, time.Hour}) {
+			return
+		}
+		// Before anything is created or mailed. An app from before the check
+		// sends no token: the answer says where an account is made now.
+		if a.Human != nil && (d.Turnstile == "" || !a.Human(d.Turnstile, clientIP(r))) {
+			fail(w, 403, "create your account on the sign-up page of your Gliph server, /signup.html")
 			return
 		}
 		// An unconfirmed account with this address is taken over by Signup;
@@ -171,6 +183,16 @@ func (a *API) Routes() http.Handler {
 			return
 		}
 		writeJSON(w, 202, map[string]any{"ok": true, "next": "check your mail, then sign in"})
+	})
+
+	// What the sign-up page needs before it shows its form: the key of the
+	// Turnstile widget, empty where sign-up has none.
+	mux.HandleFunc("GET /api/signup", func(w http.ResponseWriter, r *http.Request) {
+		site := ""
+		if a.Human != nil {
+			site = a.TurnstileSite
+		}
+		writeJSON(w, 200, map[string]string{"turnstile": site})
 	})
 
 	// The code from the mail proves the address.

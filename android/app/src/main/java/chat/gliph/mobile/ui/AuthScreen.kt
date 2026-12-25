@@ -1,7 +1,7 @@
 //  The sign-in screen (mobile/Sources/Views/AuthView.swift). Two doors: an
 //  account on a server, or nobody at all: nearby mode (F9) needs no account.
 //  A server with a control plane signs in gliph accounts (email + password,
-//  every team a tab); its modes are account, signup and verify, as on the web.
+//  every team a tab); its modes are account and verify, as on the web.
 
 package chat.gliph.mobile.ui
 
@@ -40,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -56,7 +57,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun AuthScreen() {
-    /** login, register, account, signup or verify (web/src/ui.ts renderAuth). */
+    /** login, register, account or verify (web/src/ui.ts renderAuth). */
     var mode by remember { mutableStateOf("login") }
     /** The person picked a mode: an address probe no longer changes it. */
     var picked by remember { mutableStateOf(false) }
@@ -79,7 +80,8 @@ fun AuthScreen() {
     val scope = rememberCoroutineScope()
     val showServer = serverShown || !Store.hasPinnedServer
     val registering = mode == "register"
-    val gliphAccount = mode == "account" || mode == "signup" || mode == "verify"
+    val uri = LocalUriHandler.current
+    val gliphAccount = mode == "account" || mode == "verify"
 
     // Whether this address has gliph accounts, and the sign-in it offers to match.
     LaunchedEffect(server) {
@@ -88,7 +90,7 @@ fun AuthScreen() {
         // Unreachable says nothing either way: the form stays as it is.
         val url = if (s.isEmpty()) "" else (runCatching { Store.controlURL(s) }.getOrNull() ?: return@LaunchedEffect)
         hasAccounts = url.isNotEmpty()
-        if (!hasAccounts && mode in listOf("account", "signup", "verify")) mode = "login"
+        if (!hasAccounts && mode in listOf("account", "verify")) mode = "login"
         if (hasAccounts && mode == "login" && !picked) mode = "account"
     }
 
@@ -109,7 +111,6 @@ fun AuthScreen() {
                         try { Store.enterTeams() } catch (e: Exception) { note = "your account is confirmed. ${e.message ?: ""}" }
                     }
                     "account" -> if (!Store.accountSignIn(email.trim(), password, s)) mode = "verify"
-                    "signup" -> if (!Store.accountSignUp(email.trim(), password, s)) mode = "verify"
                     "register" -> Store.register(s, nick.trim(), email.trim(), password, invite.trim())
                     else -> Store.signIn(s, nick.trim(), password)
                 }
@@ -128,11 +129,19 @@ fun AuthScreen() {
         }
     }
 
+    // An account is made on the server's sign-up page, the one page with the
+    // check that a person is asking (web/src/signup.ts).
+    fun signUp() {
+        menuOpen = false
+        val s = server.trim().trimEnd('/')
+        try { uri.openUri((if (s.startsWith("http://") || s.startsWith("https://")) s else "https://$s") + "/signup.html") }
+        catch (e: Exception) { err = "could not open the browser" }
+    }
+
     // The ways in that are not the one on screen.
     val menu = when (mode) {
         "verify" -> listOf("send a new code" to ::resend, "sign in with a gliph account" to { pick("account") })
-        "signup" -> listOf("sign in with a gliph account" to { pick("account") })
-        "account" -> listOf("create a gliph account" to { pick("signup") }, "sign in with a nick" to { pick("login") })
+        "account" -> listOf("create a gliph account" to ::signUp, "sign in with a nick" to { pick("login") })
         "login" -> listOfNotNull(("sign in with a gliph account" to { pick("account") }).takeIf { hasAccounts },
             "redeem an invite" to { pick("register") })
         else -> listOfNotNull(("sign in with a gliph account" to { pick("account") }).takeIf { hasAccounts },
@@ -155,7 +164,6 @@ fun AuthScreen() {
                     })
                 Text(when (mode) {
                     "account" -> "sign in to your teams"
-                    "signup" -> "create your gliph account"
                     "verify" -> "enter the code we emailed you"
                     "register" -> "redeem your invite"
                     else -> "sign in to your server"
@@ -199,7 +207,7 @@ fun AuthScreen() {
                         Box(Modifier.weight(1f).height(44.dp).background(if (busy) t.muted else t.chrome)
                             .clickable(enabled = !busy) { go() }, contentAlignment = Alignment.Center) {
                             Text(if (busy) "…" else when (mode) {
-                                "register" -> "join"; "signup" -> "create"; "verify" -> "confirm"; else -> "connect"
+                                "register" -> "join"; "verify" -> "confirm"; else -> "connect"
                             },
                                 style = Face.mono(13f, FontWeight.Bold), color = Color.White)
                         }

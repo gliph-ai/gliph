@@ -49,7 +49,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: "index.html", admin: "admin.html",
-        link: "link.html", notify: "notify.html",
+        link: "link.html", notify: "notify.html", signup: "signup.html",
         landing: "landing.html",
       },
     },

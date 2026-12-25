@@ -102,6 +102,8 @@ roles:
       -closed -shard "fsn1-a=http://$PUSHLEFT_ROLE_WEB_HOST:8787"
     secrets:
       - { name: GLIPH_CONTROL_KEY, as: env }
+      - { name: TURNSTILE_SITE_KEY, as: env }
+      - { name: TURNSTILE_SECRET_KEY, as: env }
       - { name: GLIPH_ADMIN_SECRET, as: env }
       - { name: SHARD_SECRET, as: env }
       - { name: SES_KEY_ID, as: env }
@@ -137,6 +139,12 @@ roles:
     secrets: [{ name: TURN_SECRET, as: env }]
     tmpfs: [{ path: /tmp, size: 16MiB }]
     resources: { cpu: 0.25, memory: 256MiB }
+# The Turnstile widget on the account sign-up page (web/signup.html). Pushleft
+# makes it for the environment's domains and writes its keys into these two
+# secrets; the control role refuses a sign-up without the widget's token.
+turnstile:
+  site_key: TURNSTILE_SITE_KEY
+  secret_key: TURNSTILE_SECRET_KEY
 # The install page for the iPhone app: it links to the public TestFlight group
 # (`pl app testflight`). Pushleft builds only Android, and Gliph has none, so
 # android is an upload app that never gets an APK. The desktop app ships on its

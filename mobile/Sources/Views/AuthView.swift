@@ -7,16 +7,17 @@ import SwiftUI
 
 struct AuthView: View {
     @EnvironmentObject private var store: Store
+    @Environment(\.openURL) private var openURL
     @Environment(\.theme) private var t
 
-    /// login: a nick on this server. account/signup/verify: a gliph account,
+    /// login: a nick on this server. account/verify: a gliph account,
     /// offered first when the server has a control plane (docs/control.md).
-    enum Mode { case login, register, account, signup, verify }
+    enum Mode { case login, register, account, verify }
     @State private var mode = Mode.login
     /// The person picked a way in from the menu: the probe no longer picks one.
     @State private var chose = false
     private var registering: Bool { mode == .register }
-    private var gliphAccount: Bool { mode == .account || mode == .signup || mode == .verify }
+    private var gliphAccount: Bool { mode == .account || mode == .verify }
     /// The address on screen signs in gliph accounts.
     @State private var hasAccounts = false
     @State private var note = ""
@@ -83,7 +84,7 @@ struct AuthView: View {
                 }
                 if mode != .verify {
                     Label("password")
-                    Field(text: $password, secure: true, content: mode == .signup ? .newPassword : .password)
+                    Field(text: $password, secure: true, content: .password)
                 }
                 if registering {
                     Label("invite code")
@@ -189,7 +190,6 @@ struct AuthView: View {
     private var subtitle: String {
         switch mode {
         case .account: return "sign in to your teams"
-        case .signup: return "create your gliph account"
         case .verify: return "enter the code we emailed you"
         case .login: return "sign in to your server"
         case .register: return "redeem your invite"
@@ -199,7 +199,6 @@ struct AuthView: View {
     private var goLabel: String {
         switch mode {
         case .register: return "join"
-        case .signup: return "create"
         case .verify: return "confirm"
         default: return "connect"
         }
@@ -222,10 +221,14 @@ struct AuthView: View {
                 MenuRow("send a new code", "envelope") { resend() }
                 t.onAccentLine.frame(height: 1)
                 MenuRow("sign in with a gliph account", "arrow.right.square") { to(.account) }
-            case .signup:
-                MenuRow("sign in with a gliph account", "arrow.right.square") { to(.account) }
             case .account:
-                MenuRow("create a gliph account", "person.badge.plus") { to(.signup) }
+                // An account is made on the server's sign-up page, the one page
+                // with the check that a person is asking (web/src/signup.ts).
+                MenuRow("create a gliph account", "person.badge.plus") {
+                    let s = server.trimmingCharacters(in: .whitespaces)
+                    let at = s.hasPrefix("http://") || s.hasPrefix("https://") ? s : "https://" + s
+                    if let u = URL(string: (at.hasSuffix("/") ? String(at.dropLast()) : at) + "/signup.html") { openURL(u) }
+                }
                 t.onAccentLine.frame(height: 1)
                 // The nick form also holds the way to nearby chat.
                 MenuRow("sign in with a nick", "arrow.right.square") { to(.login) }
@@ -310,9 +313,7 @@ struct AuthView: View {
                         note = "your account is confirmed. \(error.localizedDescription)"
                     }
                 } else if gliphAccount {
-                    let got = mode == .signup
-                        ? try await store.accountSignUp(email: email.trimmed, password: password, server: s)
-                        : try await store.accountSignIn(email: email.trimmed, password: password, server: s)
+                    let got = try await store.accountSignIn(email: email.trimmed, password: password, server: s)
                     if got == .verify { mode = .verify }
                 } else if registering {
                     try await store.register(server: s, nick: nick.trimmed, email: email.trimmed,

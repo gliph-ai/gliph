@@ -354,14 +354,20 @@ export class Client {
   }
 
   /** Where the server at this address signs in gliph accounts (its control
-   *  plane), or "" for a server that has none, as every self-hosted one. */
-  async controlURL(server: string): Promise<string> {
+   *  plane), or "" for a server that has none, as every self-hosted one. Null
+   *  when the server did not answer: "no accounts here" and "could not ask"
+   *  are different things to a form someone is filling in. */
+  async controlProbe(server: string): Promise<string | null> {
     try {
       const res = await fetch(this.core.normaliseServer(server) + "/api/control");
-      if (!res.ok) return "";
-      return String(((await res.json()) as { url?: string }).url ?? "").replace(/\/$/, "");
+      if (res.status === 404) return "";
+      if (!res.ok) return null;
+      // A self-host answers every unknown path with the web client's page:
+      // an answer that is not JSON is a server with no control plane.
+      const body = (await res.json().catch(() => ({}))) as { url?: string };
+      return String(body.url ?? "").replace(/\/$/, "");
     } catch {
-      return "";
+      return null;
     }
   }
 
@@ -369,7 +375,8 @@ export class Client {
    *  entered by single sign-on. Not `request()`, for the reason
    *  addServerLogin gives: no team's token goes anywhere but its own team. */
   async accountSignIn(email: string, password: string, server: string) {
-    const control = await this.controlURL(server);
+    const control = await this.controlProbe(server);
+    if (control === null) throw new Error("could not reach the server. Try again in a moment");
     if (!control) throw new Error("this server has no gliph accounts. Sign in with a nick");
     const res = await fetch(control + "/api/login", {
       method: "POST",
@@ -383,21 +390,6 @@ export class Client {
     if (body.account?.verified === false) return "verify" as const;
     await this.enterTeams();
     return "in" as const;
-  }
-
-  /** A new gliph account: its mail carries the code accountVerify takes. */
-  async accountSignUp(email: string, password: string, server: string) {
-    const control = await this.controlURL(server);
-    if (!control) throw new Error("this server has no gliph accounts");
-    const res = await fetch(control + "/api/signup", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password }),
-    });
-    const body = (await res.json().catch(() => null)) as { error?: string } | null;
-    if (!res.ok) throw new Error(body?.error ?? "could not create the account");
-    if ((await this.accountSignIn(email, password, server)) === "in") return "in" as const;
-    return "verify" as const;
   }
 
   /** Another code, for one that expired or never arrived. */
@@ -442,11 +434,15 @@ export class Client {
     if (!a) return { teams: 0, entered: 0, failed: "", hosts: [] };
     const auth = { Authorization: `Bearer ${a.token}` };
     const res = await fetch(a.control + "/api/servers", { headers: auth });
+    // Another account may have signed in while this one's answer was out:
+    // from here on, an answer for an account no longer saved changes nothing.
+    const stale = () => loadAccount()?.token !== a.token;
+    if (stale()) return { teams: 0, entered: 0, failed: "", hosts: [] };
     if (res.status === 401) {
       localStorage.removeItem(ACCOUNT_KEY);
       return { teams: 0, entered: 0, failed: "signed out of your gliph account", hosts: [] };
     }
-    if (!res.ok) return { teams: 0, entered: 0, failed: "", hosts: [] };
+    if (!res.ok) return { teams: 0, entered: 0, failed: "the account server did not answer. Try again in a moment", hosts: [] };
     const { servers = [] } = (await res.json()) as { servers?: { slug: string; host: string; status: string }[] };
     const before = this.core.activeServer();
     const putBack = (h: string) => {
@@ -458,13 +454,17 @@ export class Client {
     let entered = 0;
     const hosts: string[] = [];
     for (const t of servers) {
+      if (stale()) break;
       if (t.status === "suspended") continue;
       const host = this.core.normaliseServer(`${proto}//${t.host}`);
       let had = this.servers().list.find((e) => e.host === host);
       if (had?.token && a.done.includes(host)) {
         // Entered before: keep that session while the team still takes it.
         const me = await fetch(host + "/api/me", { headers: { Authorization: `Bearer ${had.token}` } }).catch(() => null);
-        if (!me || me.status !== 401) { entered++; hosts.push(host); continue; }
+        if (me?.ok) { entered++; hosts.push(host); continue; }
+        // No answer is not a no: the tab and its session stay, and it does
+        // not count as a team signed in to.
+        if (!me || me.status !== 401) { hosts.push(host); failed = `${t.host}: did not answer. Try again in a moment`; continue; }
         had = undefined;
       }
       try {
@@ -480,13 +480,19 @@ export class Client {
         });
         // A tab signed in with a password is only ever linked, never
         // replaced: if its session has ended, it waits for the password.
-        const r = await redeem(had?.token ?? "");
-        if (r.status === 401 && had?.token) throw new Error("sign in with its password once more to link it");
+        let r = await redeem(had?.token ?? "");
+        // The tab's session has ended. If single sign-on made it, the same
+        // assertion signs on again; the team refuses that for a password
+        // account, which waits for its password.
+        const ended = r.status === 401 && !!had?.token;
+        if (ended) r = await redeem("");
         const rb = (await r.json().catch(() => null)) as { token?: string; user?: { nick?: string }; error?: string } | null;
+        if (ended && (!r.ok || !rb?.token)) throw new Error("sign in with its password once more to link it");
         if (!r.ok || !rb?.token) throw new Error(rb?.error ?? "could not sign on");
         // Adding a team makes it the active one. With a session on screen, go
         // back at once: this also runs in the background (renew), where the
         // tab may be switched before the next team answers.
+        if (stale()) break;
         const on = this.token ? this.core.activeServer() : "";
         this.dispatch(this.core.addServer(host, rb.token, rb.user?.nick ?? ""));
         if (on) putBack(on);
@@ -498,7 +504,8 @@ export class Client {
       }
     }
     // Signed out of the account meanwhile: it stays signed out.
-    if (loadAccount()?.token === a.token) saveAccount(a);
+    if (stale()) return { teams: 0, entered: 0, failed: "", hosts: [] };
+    saveAccount(a);
     this.core.setKeyGroup(JSON.stringify(a.done));
     if (this.token) void this.watchOthers();
     else putBack(before);
@@ -530,8 +537,12 @@ export class Client {
       this.watchRetry ??= setTimeout(() => { this.watchRetry = null; void this.watchOthers(); }, 3000);
       return;
     }
+    // The person may have switched teams while that read was out: what is on
+    // screen now gets no watcher, whatever this call saw when it began.
+    const now = this.servers();
     for (const e of list) {
       if (!want.has(e.host) || this.watchers.has(e.host) || this.ended.has(e.token)) continue;
+      if (e.host === now.active || now.list.find((x) => x.host === e.host)?.token !== e.token) continue;
       const w = new Watcher(e.host, e.token, clientId(), deviceName(),
         (a) => { for (const fn of this.watchedAlerts) fn(a); },
         (host, n) => {
@@ -583,7 +594,10 @@ export class Client {
     if (!host || host === this.core.activeServer()) return;
     // On a team's page the address names the team: go to the other team's
     // own page, so a reload and the bundle's base name the team on screen.
-    if (pageBase) {
+    // Only on this origin: the tabs and their sessions are kept per origin,
+    // so a team at another address would open signed out. That one is put on
+    // screen here instead.
+    if (pageBase && host.startsWith(location.origin + "/")) {
       location.href = host + "/";
       return;
     }

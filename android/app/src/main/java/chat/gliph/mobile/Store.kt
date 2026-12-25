@@ -456,15 +456,6 @@ object Store {
         return true
     }
 
-    /** A new gliph account: its mail carries the code accountVerify takes. */
-    suspend fun accountSignUp(email: String, password: String, server: String): Boolean {
-        val control = (controlURL(server) ?: throw Fail("could not reach the server"))
-            .ifEmpty { throw Fail("this server has no gliph accounts") }
-        val (code, body) = call("$control/api/signup", "POST", body = JSONObject().put("email", email).put("password", password))
-        if (code !in 200..299) throw Fail(body?.optString("error")?.ifEmpty { null } ?: "could not create the account")
-        return accountSignIn(email, password, server)
-    }
-
     /** Another code, for one that expired or never arrived. */
     suspend fun accountResend() {
         val a = loadAccount() ?: throw Fail("sign in first")

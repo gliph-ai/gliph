@@ -857,3 +857,32 @@ func TestAClosedControlPlaneMakesOrgsForOperationsOnly(t *testing.T) {
 		t.Fatalf("the owner could not make a team: %d %s", w.Code, w.Body)
 	}
 }
+
+// A sign-up without the widget's token makes no account and sends no mail.
+func TestSignupNeedsAHuman(t *testing.T) {
+	a, _ := testAPI(t, testStore(t))
+	a.TurnstileSite = "site-key"
+	a.Human = func(token, ip string) bool { return token == "from-the-widget" }
+	const email = "orchard@example.com"
+	delete(lastCode, email)
+	for _, body := range []string{
+		`{"email":"` + email + `","password":"hunter2hunter2"}`,
+		`{"email":"` + email + `","password":"hunter2hunter2","turnstile":"made-up"}`,
+	} {
+		if w := call(a, "POST", "/api/signup", "", body); w.Code != 403 {
+			t.Fatalf("signup without a good token: %d %s", w.Code, w.Body)
+		}
+	}
+	if lastCode[email] != "" {
+		t.Fatal("a refused sign-up was mailed a code")
+	}
+	if w := call(a, "POST", "/api/login", "", `{"email":"`+email+`","password":"hunter2hunter2"}`); w.Code == 200 {
+		t.Fatal("a refused sign-up left an account")
+	}
+	if w := call(a, "GET", "/api/signup", "", ""); !strings.Contains(w.Body.String(), `"site-key"`) {
+		t.Fatalf("the page is not told the widget's key: %s", w.Body)
+	}
+	if w := call(a, "POST", "/api/signup", "", `{"email":"`+email+`","password":"hunter2hunter2","turnstile":"from-the-widget"}`); w.Code != 202 {
+		t.Fatalf("signup with the widget's token: %d %s", w.Code, w.Body)
+	}
+}

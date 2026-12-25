@@ -232,8 +232,14 @@ control plane (`POST /api/login`; any origin may call its API, which takes
 bearer tokens only), list the account's teams (`GET /api/servers`) and enter
 each by single sign-on: an assertion from `POST /api/servers/{slug}/sso`,
 redeemed at the team's `POST /api/sso`. Each team becomes a tab with its own
-nick. A new account is created and confirmed from the same screen
-(`/api/signup`, then the emailed code at `/api/verify`). A team session that
+nick. A new account is made on the server's sign-up page, `/signup.html`:
+every app opens that page in the browser. It carries a Cloudflare Turnstile
+widget, and with `-turnstile-secret` set (`TURNSTILE_SECRET_KEY`) the control
+plane checks the widget's token with Cloudflare before `POST /api/signup`
+creates or mails anything: `{"email","password","turnstile"}`, 403 without a
+good token. `GET /api/signup` gives the page the widget's key, `{"turnstile"}`,
+empty on a control plane with no secret, where sign-up is open. The emailed
+code is then entered in the app after the first sign-in (`/api/verify`). A team session that
 ends is entered again on the next load; signing out of a team signs the
 account out too.
 

@@ -613,15 +613,6 @@ final class Store: ObservableObject {
         return .signedIn
     }
 
-    /// A new gliph account: its mail carries the code accountVerify takes.
-    func accountSignUp(email: String, password: String, server: String) async throws -> AccountState {
-        guard let control = await controlURL(server) else { throw Fail("could not reach the server") }
-        guard !control.isEmpty else { throw Fail("this server has no gliph accounts") }
-        let (code, j) = await call(control + "/api/signup", body: ["email": email, "password": password])
-        guard (200..<300).contains(code) else { throw Fail(j["error"] as? String ?? "could not create the account") }
-        return try await accountSignIn(email: email, password: password, server: server)
-    }
-
     /// Another code, for one that expired or never arrived.
     func accountResend() async throws {
         guard let a = account else { throw Fail("sign in first") }

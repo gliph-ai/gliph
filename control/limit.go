@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -84,4 +86,25 @@ func clientIP(r *http.Request) string {
 		}
 	}
 	return host
+}
+
+// turnstile asks Cloudflare whether a token came from its widget on one of
+// our pages. A token works once and for five minutes. No answer from
+// Cloudflare is a no: sign-up waits for it rather than let a script through.
+func turnstile(secret string) func(token, ip string) bool {
+	client := &http.Client{Timeout: 10 * time.Second}
+	return func(token, ip string) bool {
+		res, err := client.PostForm("https://challenges.cloudflare.com/turnstile/v0/siteverify",
+			url.Values{"secret": {secret}, "response": {token}, "remoteip": {ip}})
+		if err != nil {
+			log.Printf("turnstile: %v", err)
+			return false
+		}
+		defer res.Body.Close()
+		var d struct {
+			Success bool `json:"success"`
+		}
+		json.NewDecoder(res.Body).Decode(&d)
+		return d.Success
+	}
 }

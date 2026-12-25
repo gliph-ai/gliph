@@ -34,6 +34,8 @@ func main() {
 		closed  = flag.Bool("closed", false, "only operations makes orgs and own-host teams (POST /api/admin/orgs), while names are routed one by one")
 		shard   = flag.String("shard", "", "register this shard at boot, <name>=<base URL>, with SHARD_SECRET as its secret")
 	)
+	turnSite := flag.String("turnstile-site", os.Getenv("TURNSTILE_SITE_KEY"), "Cloudflare Turnstile site key: with -turnstile-secret, sign-up needs the widget's token")
+	turnSecret := flag.String("turnstile-secret", os.Getenv("TURNSTILE_SECRET_KEY"), "Cloudflare Turnstile secret key")
 	flag.Parse()
 	trustedProxies = mustCIDRs(*proxies)
 
@@ -62,6 +64,12 @@ func main() {
 		api.Mail = sesMailer(id, secret, os.Getenv("SES_REGION"), *from)
 	}
 	api.Closed = *closed
+	if *turnSecret != "" {
+		api.TurnstileSite, api.Human = *turnSite, turnstile(*turnSecret)
+		log.Printf("sign-up: needs a Turnstile token")
+	} else {
+		log.Printf("warning: no Turnstile secret; sign-up is open to scripts")
+	}
 	if *shard != "" {
 		name, base, ok := strings.Cut(*shard, "=")
 		secret := os.Getenv("SHARD_SECRET")

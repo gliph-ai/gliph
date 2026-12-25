@@ -43,7 +43,7 @@ const invited = new URLSearchParams(location.search).get("invite") ?? "";
  *  the console just could not tell yet". */
 const next = nextPath(new URLSearchParams(location.search).get("next"));
 const goNext = () => { if (next) location.replace(next); return !!next; };
-let authMode: "login" | "register" | "account" | "signup" | "verify" = invited ? "register" : "login";
+let authMode: "login" | "register" | "account" | "verify" = invited ? "register" : "login";
 /** The server on the sign-in screen signs in gliph accounts. */
 let hasAccounts = false;
 /** An address typed on the sign-in screen, kept across its repaints. */
@@ -56,6 +56,17 @@ let serverShown = false;
 /** The split button's menu. Closed on every repaint that is not its own toggle,
  *  because a menu that survives the thing it was opened over is a ghost. */
 let authMenu = false;
+/** The person picked a way to sign in, or began to fill in the form: a late
+ *  answer about the server no longer picks the form for them. */
+let authChosen = false;
+document.addEventListener("input", (e) => {
+  const t = e.target as HTMLElement | null;
+  if (!t?.closest?.("#authform")) return;
+  // The address as it is typed: a repaint keeps it, and an answer about the
+  // address it replaced is dropped (probeAccounts).
+  if (t.id === "auth-server") typedServer = (t as HTMLInputElement).value.trim();
+  else authChosen = true;
+});
 let logoTaps = 0;
 let logoTimer = 0;
 let palette: Command[] = [];
@@ -158,19 +169,30 @@ let addingServer = false;
  *  sign-in it offers to match. A late answer for an address no longer on
  *  screen changes nothing. */
 function probeAccounts(server: string) {
-  void client.controlURL(server).then((url) => {
-    if ((typedServer || client.server) !== server) return;
+  void client.controlProbe(server).then((url) => {
+    // No answer says nothing about the server: the form stays as it is.
+    if (url === null || (typedServer || client.server) !== server) return;
     hasAccounts = !!url;
-    if (!url && (authMode === "account" || authMode === "signup" || authMode === "verify")) authMode = "login";
-    if (url && authMode === "login" && !client.token && !invited && !addingServer) authMode = "account";
+    if (!url && (authMode === "account" || authMode === "verify")) authMode = "login";
+    if (url && authMode === "login" && !authChosen && !client.token && !invited && !addingServer) authMode = "account";
     paint();
   });
+}
+
+/** The account's teams are all at another address: say where. A session is
+ *  made there, by signing in there. */
+function elsewhere(host: string): string {
+  return `this account is not in this team. Sign in at ${host}`;
 }
 
 function startAddServer() {
   addingServer = true;
   typedServer = "";
   authMode = "login";
+  // Nothing is known about an address not typed yet: the probe of the one
+  // that is typed says whether it has accounts.
+  hasAccounts = false;
+  authChosen = false;
   authErr = "";
   serverShown = true;
   paint();
@@ -179,15 +201,22 @@ function startAddServer() {
 export function cancelAddServer() {
   addingServer = false;
   typedServer = "";
+  if (client.server) probeAccounts(client.server);
   paint();
 }
 
 /** The last value handed to markSignedIn, so paint writes the cookie only on a change. */
 let markedIn: boolean | null = null;
 
+/** This page names a team the saved account is not in, and the account's
+ *  teams are at another address: the page keeps its own sign-in form, whatever
+ *  team the account sync entered meanwhile. Holds that address: the form says
+ *  where to go for as long as this lasts. */
+let away = "";
+
 function paint() {
   if (markedIn !== !!client.token) markSignedIn((markedIn = !!client.token));
-  if (addingServer || (!client.token && !client.solo)) {
+  if (addingServer || away || (!client.token && !client.solo)) {
     // Shown when asked for, and whenever there is no address to fall back on —
     // a packaged build with no pin opens on a tauri:// origin, which is not a
     // server, so hiding the field there would leave nowhere to sign in.
@@ -201,14 +230,14 @@ function paint() {
     // nosemgrep: javascript.browser.security.insecure-innerhtml, javascript.browser.security.insecure-document-method -- renderAuth() escapes server, error and invite
     app.innerHTML = renderAuth(
       authMode,
-      typedServer || (addingServer ? "" : client.server),
+      typedServer || (addingServer ? "" : away ? pageServer() : client.server),
       authErr,
       addingServer || serverShown || !client.server,
       invited,
       authMenu,
       addingServer,
       hasAccounts,
-      authNote,
+      authNote || (away && !addingServer ? elsewhere(away) : ""),
     );
     authNote = "";
     // Opening the menu or switching mode rebuilds this form under someone's
@@ -334,6 +363,8 @@ client.onWatchedAlert((a) => {
     channel: `${a.server}|${a.channel}`,
     event: a.event,
     nick: a.nick,
+    // A DM has no channel to name: the nick is the card's title and its
+    // event label says "direct message", so the team alone goes here.
     where: a.where ? `${a.where} · ${label}` : label,
     text: a.text,
     at: Date.now(),
@@ -346,13 +377,15 @@ function openTarget(target: string) {
   if (bar < 0) return openChannel(target);
   const host = target.slice(0, bar), cid = target.slice(bar + 1);
   if (host === client.servers().active) return openChannel(cid);
-  // On a team's page the switch is a page load, possibly on another origin:
-  // the channel rides in the address. Otherwise it waits for the switch here.
-  if (pageBase) {
+  // On a team's page the switch to a team on this origin is a page load: the
+  // channel rides in the address. Otherwise it waits for the switch here (a
+  // team on another origin too: its session is kept on this one, client.switchTo).
+  if (pageBase && host.startsWith(location.origin + "/")) {
     location.href = `${host}/#open=${encodeURIComponent(cid)}`;
     return;
   }
   sessionStorage.setItem("gliph.open", cid);
+  away = ""; // a signed-in team is asked for: it goes on screen
   client.switchTo(host);
   openPending();
 }
@@ -362,12 +395,13 @@ function openTarget(target: string) {
 function openPending() {
   const m = /^#open=(.+)$/.exec(location.hash);
   if (m) {
-    sessionStorage.setItem("gliph.open", decodeURIComponent(m[1] ?? ""));
+    // A link someone cut short must not stop the client from starting.
+    try { sessionStorage.setItem("gliph.open", decodeURIComponent(m[1] ?? "")); } catch { /* not a channel */ }
     window.history.replaceState(null, "", location.pathname + location.search);
   }
   const cid = sessionStorage.getItem("gliph.open");
   if (!cid) return;
-  const until = Date.now() + 15_000;
+  const until = Date.now() + 60_000;
   const t = setInterval(() => {
     if (client.channel(cid)) {
       clearInterval(t);
@@ -376,6 +410,7 @@ function openPending() {
     } else if (Date.now() > until) {
       clearInterval(t);
       sessionStorage.removeItem("gliph.open");
+      client.notice("could not open that channel. Its team did not answer", "error");
     }
   }, 200);
 }
@@ -494,9 +529,9 @@ function wireAuth() {
     });
 
   app.querySelector<HTMLButtonElement>('[data-act="toregister"]')
-    ?.addEventListener("click", () => { authMode = "register"; authErr = ""; authMenu = false; paint(); });
+    ?.addEventListener("click", () => { authChosen = true; authMode = "register"; authErr = ""; authMenu = false; paint(); });
   app.querySelector<HTMLButtonElement>('[data-act="tologin"]')
-    ?.addEventListener("click", () => { authMode = "login"; authErr = ""; authMenu = false; paint(); });
+    ?.addEventListener("click", () => { authChosen = true; authMode = "login"; authErr = ""; authMenu = false; paint(); });
   app.querySelector<HTMLButtonElement>('[data-act="resendcode"]')?.addEventListener("click", async () => {
     authMenu = false;
     try {
@@ -509,9 +544,16 @@ function wireAuth() {
     paint();
   });
   app.querySelector<HTMLButtonElement>('[data-act="tosignup"]')
-    ?.addEventListener("click", () => { authMode = "signup"; authErr = ""; authMenu = false; paint(); });
+    ?.addEventListener("click", () => {
+      // An account is made on the server's sign-up page, the one page with the
+      // check that a person is asking (signup.ts). The app opens it in the browser.
+      const typed = (app.querySelector<HTMLInputElement>("#auth-server")?.value.trim() || pageServer()).replace(/\/$/, "");
+      const at = /^https?:\/\//.test(typed) ? typed : "https://" + typed;
+      if (isTauri()) void openExternal(at + "/signup.html");
+      else location.href = at + "/signup.html";
+    });
   app.querySelector<HTMLButtonElement>('[data-act="toaccount"]')
-    ?.addEventListener("click", () => { authMode = "account"; authErr = ""; authMenu = false; paint(); });
+    ?.addEventListener("click", () => { authChosen = true; authMode = "account"; authErr = ""; authMenu = false; paint(); });
 
   // The second door: no account, no server, nobody to ask for permission. Only
   // the nick field is read — everything else on this form is about a server
@@ -538,7 +580,7 @@ function wireAuth() {
     if (!server) { authErr = "enter your server address, e.g. http://localhost:8787"; return paint(); }
     try {
       authErr = "";
-      if (authMode === "account" || authMode === "signup" || authMode === "verify") {
+      if (authMode === "account" || authMode === "verify") {
         const email = String(f.get("email") ?? ""), password = String(f.get("password") ?? "");
         if (authMode === "verify") {
           // The code is spent the moment it works: from here on the account
@@ -553,13 +595,17 @@ function wireAuth() {
             return;
           }
         } else {
-          const got = authMode === "signup" ? await client.accountSignUp(email, password, server)
-            : await client.accountSignIn(email, password, server);
+          const got = await client.accountSignIn(email, password, server);
           if (got === "verify") { authMode = "verify"; paint(); return; }
         }
-        // A team's page the account is not in sends you to one it is in.
+        // A team's page the account is not in sends you to one it is in, on
+        // this origin: the sessions are kept per origin, so a team at another
+        // address would open signed out.
         const teams = client.accountTeams;
-        if (pageBase && !teams.includes(pageServer()) && teams[0]) location.href = teams[0] + "/";
+        const near = teams.find((h) => h.startsWith(location.origin + "/"));
+        if (pageBase && !teams.includes(pageServer()) && near) location.href = near + "/";
+        // None on this origin: the reload says where the team is (see the
+        // start-up pass at the end of this file).
         else location.reload();
         return;
       }
@@ -573,6 +619,7 @@ function wireAuth() {
       }
       if (authMode === "login") {
         await client.login(String(f.get("nick")), String(f.get("password")), server);
+        away = "";
         // Signed in with a password: a saved gliph account links this team now.
         if (loadAccount()) void client.syncTeams().then(() => paint()).catch(() => {});
       } else {
@@ -585,6 +632,8 @@ function wireAuth() {
         if (!isTauri()) client.notice(`welcome. gliph is nicer as a desktop app: ${downloadsURL(server)}`);
       }
       client.connect();
+      // Other teams still signed in get their alerts from here on.
+      void client.watchOthers();
       paint();
     } catch (err) {
       authErr = err instanceof Error ? err.message : "could not connect";
@@ -1347,11 +1396,17 @@ if (client.token) {
 // Signed in already, a team the account joined since appears as a tab.
 if (client.server) probeAccounts(client.server);
 if (loadAccount()) {
+  // Entering a team makes it the active one, so "signed out" is read before.
+  const was = !!client.token;
   void client.syncTeams().then(({ hosts }) => {
     // No session on screen: a team page the account is not in goes to one it
     // is in; one it just entered (or, on a server's own host, any) opens.
-    if (!client.token && pageBase && !hosts.includes(pageServer()) && hosts[0]) location.href = hosts[0] + "/";
-    else if (!client.token && client.servers().list.some((e) => e.token && (!pageBase || e.host === pageServer()))) location.reload();
+    // Only to a team on this origin, where its session is (see the sign-in above).
+    const near = hosts.find((h) => h.startsWith(location.origin + "/"));
+    const lost = !was && pageBase !== "" && !hosts.includes(pageServer());
+    if (lost && near) location.href = near + "/";
+    else if (lost && hosts[0]) { away = hosts[0]; paint(); }
+    else if (!was && client.servers().list.some((e) => e.token && (!pageBase || e.host === pageServer()))) location.reload();
     else paint();
   }).catch(() => {});
 }
