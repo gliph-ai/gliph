@@ -256,5 +256,11 @@
     "date": "2026-12-17",
     "title": "Keep your changes on a shared whiteboard",
     "body": "Two people can now change the same room0 whiteboard at once. The second person to save chooses between their own version and their teammate's. Before this, the last save replaced the other one."
+  },
+  {
+    "id": "r-signup-page",
+    "date": "2026-12-25",
+    "title": "Create your account on the sign-up page",
+    "body": "You now create a gliph account on the sign-up page of your server. Select \"create a gliph account\" in any app to open the page in your browser. You complete a short check there before you get your account."
   }
 ]
