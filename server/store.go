@@ -515,9 +515,6 @@ func renameAll(db *DB) error {
 				}
 				break
 			}
-			if n > 999 {
-				return fmt.Errorf("no free nick for %s", id)
-			}
 		}
 	}
 	return nil
