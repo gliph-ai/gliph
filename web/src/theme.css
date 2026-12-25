@@ -628,7 +628,8 @@ svg.dia { vertical-align: -1px; }
   background: var(--chrome); color: var(--chrome-text);
   font-weight: 800; letter-spacing: 0.04em;
 }
-.auth .go:hover { background: var(--accent); }
+.auth .go:hover:enabled { background: var(--accent); }
+.auth .go:disabled { opacity: 0.5; cursor: default; }
 .auth .gocaret {
   width: 42px; padding: 11px 0; font-size: 11px; line-height: 1;
   background: var(--chrome); color: var(--chrome-text);
