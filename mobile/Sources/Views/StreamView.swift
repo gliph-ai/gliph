@@ -330,7 +330,8 @@ struct StreamView: View {
                 out = out + Text(rest[..<at]).foregroundColor(t.text)
                 let nick = String(rest[nameStart..<nameEnd])
                 var link = AttributedString("@" + nick)
-                link.link = URL(string: "gliph://dm/\(nick)")
+                // @all tags the whole channel: the same look, and no DM to open.
+                if nick.lowercased() != "all" { link.link = URL(string: "gliph://dm/\(nick)") }
                 link.foregroundColor = t.link
                 link.underlineStyle = .patternDash
                 out = out + Text(link)

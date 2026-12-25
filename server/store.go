@@ -160,6 +160,9 @@ func OpenStore(path string) (*Store, error) {
 	} else if !dupColumn(err) {
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
+	if err := renameAll(db); err != nil {
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
 	// Reads run on their own pool. On one shared connection a single slow query —
 	// the admin console counting events, a blob scanning a channel — stalls every
 	// message on the server behind it. query_only turns a misrouted write into an
@@ -455,8 +458,73 @@ func (s *Store) SetAway(uid, text string) error {
 // badNick: a nick is one word of printable runes. Commands split on any
 // whitespace, so a newline or a no-break space in a nick would let
 // "/kick that-nick" act on someone else.
+// readsAsAll: "@<nick>" would read as @all, the tag for everyone in a channel
+// (core is_mention). A tag is letters, digits, _ and -, with dots inside, so
+// "all", "All!" and "all." are taken and "allan" and "all.dev" are people.
+func readsAsAll(nick string) bool {
+	if len(nick) < 3 || !strings.EqualFold(nick[:3], "all") {
+		return false
+	}
+	// IsNumber, not IsDigit: the core's is_alphanumeric counts "²" too.
+	word := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) || r == '_' || r == '-' }
+	// The core's own edge: the tag ends unless a word goes on, straight away
+	// or after one dot.
+	rest := []rune(nick[3:])
+	switch {
+	case len(rest) == 0:
+		return true
+	case rest[0] == '.':
+		return len(rest) == 1 || !word(rest[1])
+	}
+	return !word(rest[0])
+}
+
+// renameAll gives a free nick to anyone whose nick reads as @all, which was
+// allowed before @all tagged the whole channel. Runs on every boot and finds
+// nobody after the first.
+func renameAll(db *DB) error {
+	rows, err := db.Query(`SELECT id,nick FROM users WHERE LOWER(nick) LIKE 'all%'`)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for rows.Next() {
+		var id, nick string
+		if err := rows.Scan(&id, &nick); err != nil {
+			rows.Close()
+			return err
+		}
+		if readsAsAll(nick) {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		for n := 1; ; n++ {
+			// Free in any case: a tag reads "All1" and "all1" as one person.
+			nick, taken := fmt.Sprintf("all%d", n), 0
+			if err := db.QueryRow(`SELECT COUNT(*) FROM users WHERE LOWER(nick)=?`, nick).Scan(&taken); err != nil {
+				return err
+			}
+			if taken == 0 {
+				if _, err := db.Exec(`UPDATE users SET nick=? WHERE id=?`, nick, id); err != nil {
+					return err
+				}
+				break
+			}
+			if n > 999 {
+				return fmt.Errorf("no free nick for %s", id)
+			}
+		}
+	}
+	return nil
+}
+
 func badNick(nick string) bool {
-	if nick == "" || strings.ContainsAny(nick, "#@+") {
+	if nick == "" || readsAsAll(nick) || strings.ContainsAny(nick, "#@+") {
 		return true
 	}
 	for _, r := range nick {

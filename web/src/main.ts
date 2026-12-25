@@ -741,10 +741,15 @@ function matchMentions(text: string): Command[] {
   const m = /@(\w*)$/.exec(text);
   if (!m) return [];
   const q = m[1]!.toLowerCase();
-  return (client.channel(client.active)?.members ?? [])
+  const ch = client.channel(client.active);
+  const row = (nick: string, desc: string): Command =>
+    ({ name: `@${nick}`, usage: `@${nick}`, desc, args: null, scope: "any", min_role: "member", source: "builtin" });
+  // @all tags every member (core is_mention). A DM has nobody else to tag.
+  const everyone = ch && !ch.is_dm && "all".startsWith(q) ? [row("all", "everyone in this channel")] : [];
+  return [...everyone, ...(ch?.members ?? [])
     .filter((x) => x.nick.toLowerCase().startsWith(q))
     .slice(0, 8)
-    .map((x) => ({ name: `@${x.nick}`, usage: `@${x.nick}`, desc: x.away ? `away: ${x.away}` : x.online ? "online" : "offline", args: null, scope: "any", min_role: "member", source: "builtin" }));
+    .map((x) => row(x.nick, x.away ? `away: ${x.away}` : x.online ? "online" : "offline"))];
 }
 
 function acceptPalette() {

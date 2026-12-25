@@ -317,6 +317,12 @@ private fun AnnotatedString.Builder.prose(s: String, theme: Theme) {
     for ((m, isNick) in hits) {
         if (m.range.first < i) continue
         withStyle(SpanStyle(color = theme.text)) { append(s.substring(i, m.range.first)) }
+        // @all tags the whole channel: the same look, and no DM to open.
+        if (isNick && m.groupValues[1].equals("all", ignoreCase = true)) {
+            withStyle(SpanStyle(color = theme.link, textDecoration = TextDecoration.Underline)) { append(m.value) }
+            i = m.range.last + 1
+            continue
+        }
         val link = if (isNick) {
             val nick = m.groupValues[1]
             LinkAnnotation.Clickable("dm:$nick", TextLinkStyles(SpanStyle(color = theme.link,

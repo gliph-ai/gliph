@@ -176,6 +176,8 @@ Build against this file. When a feature lands and its criteria verify, flip
   - Accept: a user installs a script (on-highlight, on-join, on-message-pattern triggers) that runs client-side in a sandbox with no network or filesystem beyond a scoped API; a runaway script is killed and reported; scripts are shareable as text.
 - [x] @ mentions
   - Accept: `@nick` as a whole word (any case) fires a `mention` alert that outranks a highlight word; the web card says "tagged you", iOS titles it "nick tagged you in #room" and marks it time-sensitive; `@nickx` does not match.
+- [x] @all
+  - Accept: `@all` as a whole word (any case) in a channel fires the `mention` alert for every member except the sender; it renders as a mention and opens nothing; no account can take the nick `all`; the web composer offers it in the `@` suggestions outside a DM.
 - [x] Highlight words  (gap: renders in the stream and raises a desktop/browser notification with a sound; no separate mentions view yet)
   - Accept: per-user keyword list highlights matching lines and (optional) plays a sound; works in every channel; muted channels still collect highlights in a mentions view.
 - [x] `/sound`

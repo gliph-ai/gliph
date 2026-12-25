@@ -2557,13 +2557,27 @@ impl Client {
         self.channels.iter().map(|c| self.unread(&c.id)).sum()
     }
 
-    /// Does this line tag me: `@nick` as a whole word, any case?
+    /// Does this line tag me: `@nick` as a whole word, any case, or `@all`,
+    /// which tags everyone in the channel? Nobody is called "all": the server
+    /// refuses the nick.
     pub fn is_mention(&self, body: &str) -> bool {
         let Some(u) = &self.user else { return false };
         let hay = body.to_lowercase();
-        let tag = format!("@{}", u.nick.to_lowercase());
-        hay.match_indices(&tag).any(|(i, _)| {
-            hay[i + tag.len()..].chars().next().is_none_or(|c| !c.is_alphanumeric() && c != '_')
+        // The same edges as the mention the stream draws (web format.ts): a
+        // tag starts a word, so an email address is not one, and a longer
+        // nick ("@all.dev", "@all-hands") is somebody else.
+        let word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+        [format!("@{}", u.nick.to_lowercase()), "@all".to_string()].iter().any(|tag| {
+            hay.match_indices(tag.as_str()).any(|(i, _)| {
+                let mut after = hay[i + tag.len()..].chars();
+                let ends = match after.next() {
+                    None => true,
+                    Some('.') => !after.next().is_some_and(word),
+                    Some(c) => !word(c),
+                };
+                let starts = hay[..i].chars().next_back().is_none_or(|c| c.is_whitespace() || c == '(');
+                starts && ends
+            })
         })
     }
 

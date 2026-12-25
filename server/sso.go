@@ -208,6 +208,10 @@ func (s *Store) createSSOUser(email, wantNick string) (*User, error) {
 	// The nick is display and has to be unique, so a clash gets a suffix rather
 	// than a failed sign-in: the person did nothing wrong and has no way to
 	// pick again from here.
+	// "all" is the tag for everyone in a channel (badNick), never one person.
+	if readsAsAll(nick) {
+		nick = "all1"
+	}
 	base, u := nick, &User{ID: id("u"), Email: email, Role: "member"}
 	for i := 0; i < 50; i++ {
 		u.Nick = nick

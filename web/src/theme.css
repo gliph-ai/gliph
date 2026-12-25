@@ -1147,6 +1147,8 @@ html:has(> .notifywin), .notifywin {
 
 .mention { color: var(--azure); text-decoration: underline dashed; text-underline-offset: 2px; cursor: pointer; }
 .mention:hover { color: var(--link); }
+.mention.all { cursor: default; }
+.mention.all:hover { color: var(--azure); }
 
 /* code blocks: no frame, a faint tint, the head is one quiet line */
 /* Inline code is the theme's negative: a midnight chip on creme, a creme chip

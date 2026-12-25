@@ -237,6 +237,30 @@ fn an_at_tag_is_a_mention_and_outranks_a_highlight_word() {
 }
 
 #[test]
+fn at_all_tags_everyone_in_the_channel() {
+    let mut c = seated();
+    let fx = c.handle_frame(&event(12, "robin", "@all standup in five").to_string(), NOW);
+    assert_eq!(alert_events(&fx), ["mention"], "@all is a tag for every member");
+
+    let fx = c.handle_frame(&event(13, "robin", "ask @allan about it").to_string(), NOW);
+    assert!(alerts(&fx).is_empty(), "@allan is one person");
+
+    let fx = c.handle_frame(&event(15, "robin", "mail team@all.example or @all.dev").to_string(), NOW);
+    assert!(alerts(&fx).is_empty(), "an address and a longer nick are not @all");
+
+    let fx = c.handle_frame(&event(16, "robin", "lunch (@all).").to_string(), NOW);
+    assert_eq!(alert_events(&fx), ["mention"], "brackets and a full stop are edges");
+
+    // No nick reads as @all: the server refuses "all", "all!" and the like
+    // (server readsAsAll), so this is never one person's tag.
+    let fx = c.handle_frame(&event(17, "robin", "ship it @all!").to_string(), NOW);
+    assert_eq!(alert_events(&fx), ["mention"], "@all! is still everyone");
+
+    let fx = c.handle_frame(&event(14, "waseem", "@all mine").to_string(), NOW);
+    assert!(alerts(&fx).is_empty(), "my own @all does not come back to me");
+}
+
+#[test]
 fn my_own_line_never_announces() {
     let mut c = seated();
     let fx = c.handle_frame(&event(11, "waseem", "ship it").to_string(), NOW);

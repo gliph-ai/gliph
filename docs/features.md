@@ -20,6 +20,7 @@ equivalent (a phone keyboard has no ↑ key), `—` means still to do.
 | Reply to a message (right-click / long-press); the quote rides in the encrypted body | ✓ | ✓ | ✓ |
 | Click the quote to jump to the message it answers, and flash it | ✓ | ✓ | ✓ |
 | `@nick` mention: azure, dashed, tap opens the DM | ✓ | ✓ | ✓ |
+| `@all` tags every member of the channel: the same alert as a mention | ✓ | ✓ | ✓ |
 | Menu on a person: message, mention, and whois plus the op commands the core picks for them (kick, ban, op/deop, voice/devoice, invite) | right-click a name in the stream, an @mention or the member list; kick and ban ask first | touch and hold in the member list | touch and hold in the member list |
 | Inline code with single backticks | ✓ | ✓ | ✓ |
 | Fenced code: block, language label, fold past 7 lines | ✓ | ✓ | ✓ |

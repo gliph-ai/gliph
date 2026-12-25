@@ -161,11 +161,14 @@ export function renderInline(text: string): string {
 }
 
 /** @nick becomes a link into that person's DM (main.ts wires `data-nick`).
- *  Only at a word start, so an email address is not half a mention. */
+ *  Only at a word start, so an email address is not half a mention. @all tags
+ *  the whole channel: it looks the same and opens nothing. */
 function mentions(escaped: string): string {
   // Letters, digits, _ - and inner dots: "@alice.dev." links alice.dev.
   return escaped.replace(/(^|[\s(])@([\p{L}\p{N}_-](?:[\p{L}\p{N}_.-]{0,30}[\p{L}\p{N}_-])?)(?![\p{L}\p{N}_-])/gu,
-    '$1<a class="mention" data-nick="$2" tabindex="0">@$2</a>');
+    (_m, pre: string, nick: string) => nick.toLowerCase() === "all"
+      ? `${pre}<span class="mention all">@${nick}</span>`
+      : `${pre}<a class="mention" data-nick="${nick}" tabindex="0">@${nick}</a>`);
 }
 
 /** `like this` — one line only. A backtick pair spanning lines is left alone:
