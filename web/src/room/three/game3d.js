@@ -175,10 +175,6 @@ export function createRoom0Game({ container, roomId = 'office', screenName, self
 
   async function toggleVoice() {
     if (!selfId || !presence) return;
-    if (room.quiet && !voice.isActive()) {
-      cb.onChatLog?.({ system: true, text: `${room.name} is a quiet room — leave a voice note instead 🎙️` });
-      return;
-    }
     if (voice.isActive()) {
       voice.leave();
       cb.onChatLog?.({ system: true, text: 'left the voice channel' });
@@ -403,13 +399,6 @@ export function createRoom0Game({ container, roomId = 'office', screenName, self
     ambient.setRoom(id);
     applyDaylight();
     cb.onRoomChange?.(id);
-    // Quiet rooms (office/garden) have no live channel — walking into one
-    // hangs up; the async voice-note wall takes over there.
-    if (room.quiet && voice.isActive()) {
-      voice.leave();
-      cb.onChatLog?.({ system: true, text: `${room.name} is a quiet room — voice channel left` });
-      presence?.announce?.(selfState());
-    }
     voiceSync(); // voice channels are per-sub-room: reconnect to the members here
   }
 

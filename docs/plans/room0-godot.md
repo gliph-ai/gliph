@@ -125,6 +125,12 @@ the same one over a local connection to the Gliph app.
   microphone permission are not needed. The three points below that describe
   them are the earlier plan. Two games with two browsers and a simulated
   microphone hear each other; laptop speakers are still to be tried.
+- **Voice in every place, 2026-12-26:** the office, the garden and the terminal
+  had no live voice. Waseem asked for it everywhere, so the rule is gone from
+  the game, the server and the browser room. The voice-note walls stay.
+- **No start without the app, 2026-12-26:** the game closes with a message when
+  it is started without the Gliph app. `bin/room0` sets `ROOM0_DEBUG` for work
+  on the game and for the checks.
 - **Voice, the earlier plan.** Godot's WebRTC carries data channels and no audio
   tracks, so the plan is Opus packets (`goatchurchprime/two-voip-godot-4`) over
   data channels (`godotengine/webrtc-native`), played from each avatar's

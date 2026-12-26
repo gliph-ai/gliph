@@ -158,8 +158,6 @@ export function openRoom(ctx: RoomCtx, channel: string) {
   const audioUrls = new Map<string, string>();
   let closed = false;
 
-  const quiet = () => !!(ROOMS as Record<string, { quiet?: boolean; name?: string }>)[roomId]?.quiet;
-
   // ---- targeted renders ----
 
   const sync = () => {
@@ -172,7 +170,7 @@ export function openRoom(ctx: RoomCtx, channel: string) {
     el("lookBtn").hidden = !ready;
     el("lookPanel").hidden = !ready || !lookOpen;
     const v = el("voice");
-    v.hidden = !ready || quiet();
+    v.hidden = !ready;
     v.className = `voiceBtn ${voiceState.active ? "voiceBtnOn" : ""}`;
     v.title = voiceState.active ? `leave voice — ${roomName()} (V)` : `join voice — ${roomName()} (V)`;
     const vc = el("voiceCount");

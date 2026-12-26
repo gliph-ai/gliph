@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Plays room0, the Godot office. The first run fetches Godot 4.8 and the models.
-#   bin/room0            play; --place garden, beach or camp starts there
+# The game opens from the Gliph app. Started any other way than through this script it says so and closes.
+#   bin/room0            play alone, for work on the game; --place garden, beach or camp starts there
 #   bin/room0 --test     self-check, no window
 #   bin/room0 --bench N  frame time with N people
 #   bin/room0 --two      two windows, two people, a throwaway Gliph server in between
@@ -9,6 +10,7 @@
 #   bin/room0 --install   /room0 in the Gliph app on this computer opens the game from now on
 set -euo pipefail
 cd "$(dirname "$0")/../room0"
+export ROOM0_DEBUG=1
 V=4.8-stable
 ZIP=Godot_v${V}_macos.arm64.zip
 GODOT=.tools/Godot.app/Contents/MacOS/Godot

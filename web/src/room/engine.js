@@ -281,9 +281,6 @@ carve(ROOMS.office.tiles, 13, 21);
 
 // Quiet rooms (the work area + garden): no live voice channel there — voice is
 // async instead, via the floating voice-note wall (docs/Room0-Voice.md).
-ROOMS.office.quiet = true;
-ROOMS.garden.quiet = true;
-ROOMS.terminal.quiet = true;
 
 // Where the player appears when arriving in a room (one tile inside its door so
 // they don't immediately re-trigger it).

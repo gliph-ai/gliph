@@ -43,23 +43,22 @@ const (
 type gameMap struct {
 	things []string
 	half   [3]float64
-	quiet  bool // people work here: no live voice
 }
 
 // gameMaps is every place that exists in the game, with its things as room0
 // names them. A new one goes here first.
 var gameMaps = map[string]gameMap{
-	"office": {gameChairs(6, "ball", "vase_1", "vase_2", "vase_3"), [3]float64{6, 3.1, 4.5}, true},
-	"garden": {gameChairs(10, "ball"), [3]float64{40, 20, 40}, true},
-	"beach":  {gameChairs(6, "ball"), [3]float64{40, 20, 40}, false},
-	"camp":   {gameChairs(6, "ball"), [3]float64{40, 20, 40}, false},
+	"office": {gameChairs(6, "ball", "vase_1", "vase_2", "vase_3"), [3]float64{6, 3.1, 4.5}},
+	"garden": {gameChairs(10, "ball"), [3]float64{40, 20, 40}},
+	"beach":  {gameChairs(6, "ball"), [3]float64{40, 20, 40}},
+	"camp":   {gameChairs(6, "ball"), [3]float64{40, 20, 40}},
 
-	"kitchen":  {gameChairs(4, "ball"), [3]float64{7, 3.5, 7}, false},
-	"lounge":   {gameChairs(10, "ball"), [3]float64{8, 3.5, 8}, false},
-	"sea":      {gameChairs(5, "ball", "boat"), [3]float64{70, 20, 70}, false},
-	"dunes":    {gameChairs(4, "ball", "buggy"), [3]float64{70, 30, 70}, false},
-	"space":    {gameChairs(6, "ball"), [3]float64{10, 6, 10}, false},
-	"terminal": {gameChairs(4, "ball"), [3]float64{30, 20, 30}, true},
+	"kitchen":  {gameChairs(4, "ball"), [3]float64{7, 3.5, 7}},
+	"lounge":   {gameChairs(10, "ball"), [3]float64{8, 3.5, 8}},
+	"sea":      {gameChairs(5, "ball", "boat"), [3]float64{70, 20, 70}},
+	"dunes":    {gameChairs(4, "ball", "buggy"), [3]float64{70, 30, 70}},
+	"space":    {gameChairs(6, "ball"), [3]float64{10, 6, 10}},
+	"terminal": {gameChairs(4, "ball"), [3]float64{30, 20, 30}},
 }
 
 // gameDrives is the seat that drives each vehicle: the boat and the buggy move
@@ -444,7 +443,6 @@ func (s *Server) gameJoin(c *Conn, d *gameMsg) {
 	if d.S != nil {
 		g.pose = *d.S
 		g.pose.clean()
-		g.pose.Voice = g.pose.Voice && !gameMaps[d.Place].quiet
 	}
 	s.gameSeats[c] = g
 	p.event(d.Channel, "join", map[string]any{"person": g.view()}) // before the seat exists: the state below is the newcomer's copy
@@ -549,7 +547,6 @@ func gameChair(id string) bool { return strings.HasPrefix(id, "chair") }
 func (s *Server) gameSend(g *gameSeat, p *gamePlace, d *gameMsg) {
 	if d.S != nil {
 		d.S.clean()
-		d.S.Voice = d.S.Voice && !gameMaps[g.place].quiet
 		if g.pose.Voice != d.S.Voice {
 			s.roomChanged(d.Channel)
 		}

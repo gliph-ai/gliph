@@ -512,19 +512,8 @@ func TestGameVoiceSignalsReachOnlyTheirPersonInTheSameVoice(t *testing.T) {
 		gameDo(t, s, dc, "game.rtc", cid, map[string]any{"to": to, "kind": "offer", "payload": map[string]any{"sdp": "x"}})
 		return len(gameFrames(t, rc, "game.rtc"))
 	}
-	gameDo(t, s, dc, "game.join", cid, map[string]any{"place": "office", "s": map[string]any{"voice": true}})
-	if s.gameSeats[dc].pose.Voice {
-		t.Fatal("walked into a quiet place talking")
-	}
-	enter(dc, "office")
-	r := enter(rc, "office")
-	voice(dc, true)
-	voice(rc, true)
-	if call(r) != 0 {
-		t.Fatal("a call in a quiet place")
-	}
 	enter(dc, "beach")
-	r = enter(rc, "beach")
+	r := enter(rc, "beach")
 	voice(dc, true)
 	if call(r) != 0 {
 		t.Fatal("called someone who is not in the voice")

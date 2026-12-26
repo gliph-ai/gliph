@@ -174,8 +174,8 @@ Per-channel, in the server's SQLite + data dir (`server/room.go`, tables in
 
 ## Voice channels
 
-Loud rooms (kitchen, lounge, beach) get live per-room voice; quiet rooms
-(office, garden) get the wall instead — entering one while joined hangs up.
+Every room has live per-room voice. The office, garden and terminal also have
+the voice-note wall.
 Full-mesh WebRTC audio (`voice3d.js`), right up to ~10 people: signaling
 rides the `rtc` relay; who-is-in-voice rides the `voice` flag on
 move/announce so the heartbeat doubles as membership discovery. Pairing rule:

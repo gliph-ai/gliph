@@ -96,8 +96,6 @@ func _run() -> void:
 	check(await until(func(): return room.notes.size() == 1), "the voice note on the wall is there")
 	room.record()
 	check(await until(func(): return "microphone" in room._said), "without a microphone it says so")
-	room.toggle_voice()
-	check("work" in room._said, "no live voice where people work")
 	room.ask_in({"id": "", "name": "bram"})
 	room.link.say("test", {"do": "restart"})
 	check(await until(func(): return room.net.you == "", 10.0), "the server restarts")

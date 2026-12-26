@@ -268,5 +268,11 @@
     "date": "2026-12-25",
     "title": "Tag everyone with @all",
     "body": "Type @all in a channel message to tag every member. Each member gets the same alert as for a tag with their own name."
+  },
+  {
+    "id": "r-voice-every-room",
+    "date": "2026-12-26",
+    "title": "Live voice in every room of room0",
+    "body": "You can now join the live voice in the office, the garden and the terminal. Press V in any room to join. The voice-note walls in these rooms stay."
   }
 ]

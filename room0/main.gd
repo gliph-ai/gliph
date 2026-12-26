@@ -86,6 +86,10 @@ func _ready() -> void:
 		link.heard.connect(_from_app)
 		add_child(link)
 		return link.say("ready")
+	if not OS.has_environment("ROOM0_DEBUG"):   # the app holds the account, the chat and the voice; bin/room0 sets this
+		_run(false)
+		OS.alert("Type /room0 in a channel of the Gliph app to open room0.", "room0")
+		return get_tree().quit()
 	if OS.has_environment("ROOM0_TICKET"):      # bin/room0 --two: no app, but a server
 		net = Net.new()
 		net.login = {"url": OS.get_environment("ROOM0_URL"), "ticket": OS.get_environment("ROOM0_TICKET"), "channel": OS.get_environment("ROOM0_CHANNEL")}
@@ -165,14 +169,13 @@ func go(to: String) -> void:
 	add_child(veil)
 	await _fade(dark, 1.0)
 	_remember()
-	if link and to in QUIET: link.say("voice", {"on": false})       # also when it is still asking for the microphone
 	var carry := ""
 	if me.held:
 		var b := me.hand_over()
 		if net == null or net.mine(b): carry = b.get_meta("id")
 	for i in 3: await get_tree().process_frame   # the line above is on the screen before the work starts
 	_run(false)
-	var kept := {"in_voice": me.in_voice and to not in QUIET, "away": me.away, "gestures": me.gestures, "last_gesture": me.last_gesture}
+	var kept := {"in_voice": me.in_voice, "away": me.away, "gestures": me.gestures, "last_gesture": me.last_gesture}
 	if net: net.leave()
 	for c in get_children(): if c not in [veil, hud, net, link]: c.free()
 	for list in [people, loose, chairs, doors, landmarks]: list.clear()
@@ -336,7 +339,6 @@ func say_hint(t: String) -> void:
 
 # ---------------------------------------------------------------- the Gliph app
 
-const QUIET := ["office", "garden", "terminal"]        # people work here: notes, no live voice
 const NOTES := ["office", "garden", "kitchen", "lounge", "beach"]
 
 func _from_app(t: String, d: Dictionary) -> void:
@@ -395,7 +397,7 @@ func _from_app(t: String, d: Dictionary) -> void:
 		"recording": recording = d.secs
 		"voice":
 			voice = d
-			if me: me.in_voice = d.active and here not in QUIET
+			if me: me.in_voice = d.active
 			_voices()
 			for p in people: p.talking = p != me and net.others.find_key(p) in d.get("speaking", [])
 		"rtc": net.signal_to(d.to, d.kind, d.payload)
@@ -519,7 +521,6 @@ func record() -> void:
 
 func toggle_voice() -> void:
 	if not link: return say_hint("Voice needs the Gliph app")
-	if here in QUIET: return say_hint("People work in %s. Leave a voice note with R, or talk somewhere else" % PLACES[here])
 	link.say("voice", {"on": not voice.active})
 
 ## Who we should be connected to: everyone in the voice of this place.
